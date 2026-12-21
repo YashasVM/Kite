@@ -12,10 +12,15 @@ from gi.repository import Atspi, Gio, GLib
 
 R, S = Atspi.Role, Atspi.StateType
 FIELDS = {R.TEXT, R.ENTRY, R.PASSWORD_TEXT}
-INTERACTIVE = FIELDS | {
+MENU_ROLES = {
     getattr(R, name) for name in (
-        "BUTTON PUSH_BUTTON PUSH_BUTTON_MENU TOGGLE_BUTTON LINK MENU MENU_ITEM "
-        "CHECK_MENU_ITEM RADIO_MENU_ITEM PAGE_TAB CHECK_BOX RADIO_BUTTON COMBO_BOX "
+        "MENU MENU_ITEM CHECK_MENU_ITEM RADIO_MENU_ITEM"
+    ).split() if hasattr(R, name)
+}
+INTERACTIVE = FIELDS | MENU_ROLES | {
+    getattr(R, name) for name in (
+        "BUTTON PUSH_BUTTON PUSH_BUTTON_MENU TOGGLE_BUTTON LINK "
+        "PAGE_TAB CHECK_BOX RADIO_BUTTON COMBO_BOX "
         "LIST_ITEM TREE_ITEM SWITCH SPIN_BUTTON"
     ).split() if hasattr(R, name)
 }
@@ -88,19 +93,29 @@ class Worker:
     def snapshot(self, pid=None, max_elements=35):
         self.nodes.clear()
         deadline = monotonic() + 0.12
-        elements = []
+        menu_items = []
+        other_items = []
+        scan_cap = max(max_elements * 2, 60)
         if max_elements > 0 and (root := target(pid, deadline)) is not None:
             for node, role, states in walk(root, deadline):
-                el_id = f"e{len(elements) + 1}"
                 try:
-                    element = describe(node, role, states, el_id)
+                    element = describe(node, role, states, "")
                 except GLib.Error:
                     continue
                 if element:
-                    elements.append(element)
-                    self.nodes[el_id] = node, element
-                if len(elements) >= max_elements or monotonic() >= deadline:
+                    if role in MENU_ROLES:
+                        menu_items.append((node, element))
+                    elif len(other_items) < max_elements:
+                        other_items.append((node, element))
+                if (len(menu_items) + len(other_items)) >= scan_cap or monotonic() >= deadline:
                     break
+        ordered = (menu_items + other_items)[:max_elements]
+        elements = []
+        for idx, (node, element) in enumerate(ordered, 1):
+            el_id = f"e{idx}"
+            element["id"] = el_id
+            elements.append(element)
+            self.nodes[el_id] = node, element
         return dict(ok=True, elements=elements)
 
     def act(self, el_id, action, text=""):

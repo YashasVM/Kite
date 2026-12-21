@@ -14,12 +14,23 @@ import numpy as np
 import onnx_asr
 import onnxruntime as ort
 
-from skydive.protocol import HudEvent
+from skydive.protocol import HudAudioEvent, HudEvent
 
 RATE = 16_000
 FRAME = 512
 PRE_ROLL = RATE // 5
 MAX_AUDIO = RATE * 30
+FFT_SIZE = 1024
+_HANN = np.hanning(FFT_SIZE).astype(np.float32)
+_BAND_EDGES_HZ = (80, 160, 260, 420, 680, 1050, 1600, 2500, 3800, 5600)
+_BAND_BINS = tuple(
+    (
+        max(1, int(round(lo * FFT_SIZE / RATE))),
+        max(int(round(lo * FFT_SIZE / RATE)) + 1, int(round(hi * FFT_SIZE / RATE))),
+    )
+    for lo, hi in zip(_BAND_EDGES_HZ, _BAND_EDGES_HZ[1:])
+)
+NUM_BANDS = len(_BAND_BINS)
 log = logging.getLogger(__name__)
 
 
@@ -75,12 +86,15 @@ class VoiceEngine:
     """Await start() before capture and stop() on shutdown. Controls are synchronous."""
 
     def __init__(self, on_transcript, on_hud=None, on_level=None, *,
-                 start_mic=True, asr=None, vad=None, on_barge_in=None):
+                 start_mic=True, asr=None, vad=None, on_barge_in=None,
+                 on_audio=None, on_partial=None):
         self.on_barge_in = on_barge_in
         self._tts_active = False
         self.on_transcript = on_transcript
         self.on_hud = on_hud
         self.on_level = on_level
+        self.on_audio = on_audio
+        self.on_partial = on_partial
         self.start_mic = start_mic
         self.asr = asr
         self.vad = vad
@@ -94,6 +108,7 @@ class VoiceEngine:
         self._frame = np.empty(FRAME, np.float32)
         self._filled = self._speech = self._quiet = 0
         self._mode = None
+        self._capture_id = 0
         self._chunks = []
         self._length = 0
         self._generation = 0
@@ -103,6 +118,8 @@ class VoiceEngine:
         self._last_partial = 0.0
         self._tasks = set()
         self._last_level = -float("inf")
+        self._smooth_level = 0.0
+        self._smooth_bands = [0.0] * NUM_BANDS
 
     async def start(self, *, start_mic=None):
         if self._worker is not None:
@@ -165,6 +182,14 @@ class VoiceEngine:
     def listening(self):
         return self._mode is not None
 
+    @property
+    def ready(self):
+        return self._ready
+
+    @property
+    def mic_available(self):
+        return self._stream is not None
+
     def _track(self, coro):
         task = asyncio.create_task(coro)
         self._tasks.add(task)
@@ -190,6 +215,7 @@ class VoiceEngine:
             # Retain only the two frames that passed the stricter gate.
             self._valid = min(self._valid, 2 * FRAME if mode == "vad" else 0)
         self._mode = mode
+        self._capture_id += 1
         ring_start = self._seq - min(self._valid, PRE_ROLL)
         self._length = self._seq - max(ring_start, self._last_commit_seq)
         self._chunks = [self._ring.take(
@@ -197,9 +223,14 @@ class VoiceEngine:
         )]
         self._quiet = 0
         self._last_level = -float("inf")
+        self._smooth_level = 0.0
+        self._smooth_bands = [0.0] * NUM_BANDS
         self._partial_text = ""
         self._last_partial = perf_counter()
-        self._emit(self.on_hud, HudEvent("listening", handsfree=self.handsfree))
+        self._emit(
+            self.on_hud,
+            HudEvent("listening", handsfree=self.handsfree, capture_id=self._capture_id),
+        )
 
         if self._tts_active and self.on_barge_in:
             result = self.on_barge_in()
@@ -272,6 +303,17 @@ class VoiceEngine:
         else:
             self.ptt_down()
 
+    def toggle_once(self):
+        """Click-to-speak: starts listening with auto-endpointing on silence; second click commits immediately."""
+        if not self._ready or self.muted:
+            return
+        if self._mode in ("once", "ptt"):
+            self._commit()
+            return
+        if self.listening:
+            self.cancel()
+        self._begin("once")
+
     def _infer(self):
         audio = np.concatenate(self._chunks)
         return asyncio.get_running_loop().run_in_executor(
@@ -280,6 +322,8 @@ class VoiceEngine:
 
     def _commit(self):
         self._last_commit_seq = self._seq
+        origin = "ptt" if self._mode in ("ptt", "once") else (self._mode or "vad")
+        capture_id = self._capture_id
         self._mode = None
         self._filled = self._speech = self._quiet = 0
         self.vad.reset()
@@ -294,33 +338,93 @@ class VoiceEngine:
         partial = self._partial_text
         self._partial_text = ""
         self._chunks.clear()
-        self._emit(self.on_hud, HudEvent("thinking", transcript=partial, handsfree=self.handsfree))
-        self._track(self._publish(future, self._generation))
+        self._emit(
+            self.on_hud,
+            HudEvent("thinking", transcript=partial, handsfree=self.handsfree, capture_id=capture_id),
+        )
+        self._track(self._publish(future, self._generation, origin, capture_id))
 
-    async def _poll_partial(self, future, generation):
+    def _analyze_audio(self) -> tuple[float, tuple[float, ...]]:
+        """Compute perceptual dB level and 9-band FFT voice spectrum from the ring buffer."""
+        win_n = min(self._valid, FFT_SIZE)
+        if win_n <= 0:
+            self._smooth_level = 0.0
+            self._smooth_bands = [0.0] * NUM_BANDS
+            return 0.0, tuple(self._smooth_bands)
+
+        win = self._ring.take(np.arange(self._pos - win_n, self._pos), mode="wrap")
+        rms = float(np.sqrt(np.mean(win ** 2)))
+        db = 20.0 * math.log10(max(rms, 1e-6))
+        raw_level = min(1.0, max(0.0, (db + 50.0) / 40.0))
+        alpha = 0.73 if raw_level > self._smooth_level else 0.26
+        self._smooth_level = self._smooth_level * (1.0 - alpha) + raw_level * alpha
+
+        if win_n < FFT_SIZE:
+            padded = np.zeros(FFT_SIZE, dtype=np.float32)
+            padded[-win_n:] = win
+        else:
+            padded = win
+        # Remove DC offset before windowing so the lowest voice band stays accurate
+        centered = padded - float(np.mean(padded))
+        spec = np.abs(np.fft.rfft(centered * _HANN)) / (FFT_SIZE * 0.5)
+
+        out_bands: list[float] = []
+        for idx, (lo, hi) in enumerate(_BAND_BINS):
+            slice_mag = spec[lo:hi]
+            # Blend RMS and peak in the band so vocal formants stand out cleanly
+            band_rms = float(np.sqrt(np.mean(slice_mag ** 2)))
+            band_peak = float(np.max(slice_mag))
+            mag = 0.6 * band_rms + 0.4 * band_peak
+            band_db = 20.0 * math.log10(max(mag, 1e-6))
+            raw_band = min(1.0, max(0.0, (band_db + 68.0) / 44.0))
+            prev = self._smooth_bands[idx]
+            b_alpha = 0.73 if raw_band > prev else 0.26
+            val = prev * (1.0 - b_alpha) + raw_band * b_alpha
+            self._smooth_bands[idx] = val
+            out_bands.append(round(val, 3))
+
+        return round(self._smooth_level, 3), tuple(out_bands)
+
+    async def _poll_partial(self, future, generation, capture_id):
         try:
             text, _ = await future
-            if generation == self._generation and self.listening and text:
+            if generation == self._generation and self.listening and capture_id == self._capture_id and text:
                 self._partial_text = text.strip()
-                self._emit(
-                    self.on_hud,
-                    HudEvent("listening", transcript=self._partial_text, level=0.35, handsfree=self.handsfree),
-                )
+                if self.on_partial is not None:
+                    self._emit(self.on_partial, (self._partial_text, capture_id))
+                else:
+                    self._emit(
+                        self.on_hud,
+                        HudEvent(
+                            "listening",
+                            transcript=self._partial_text,
+                            level=round(self._smooth_level, 3),
+                            bands=tuple(round(b, 3) for b in self._smooth_bands),
+                            handsfree=self.handsfree,
+                            capture_id=capture_id,
+                        ),
+                    )
         except Exception:
             pass
         finally:
             if self._partial_future is future:
                 self._partial_future = None
 
-    async def _publish(self, future, generation):
+    async def _publish(self, future, generation, origin="vad", capture_id=0):
         try:
             text, ms = await future
             if generation != self._generation:
                 return
-            if not self.listening and (self.handsfree or not text):
+            if not self.listening and not text:
                 self._resting_hud()
             if text:
-                await self.on_transcript(text, ms)
+                sig = inspect.signature(self.on_transcript)
+                if "origin" in sig.parameters:
+                    await self.on_transcript(text, ms, origin=origin)
+                else:
+                    await self.on_transcript(text, ms)
+                if not self.listening and self.handsfree and self.on_audio is None:
+                    self._resting_hud()
         except Exception:
             log.exception("Voice processing failed")
             if generation == self._generation:
@@ -335,6 +439,22 @@ class VoiceEngine:
             self._speech = self._speech + 1 if voiced else 0
             if self._speech == 2:
                 self._begin("vad")
+        elif self._mode == "once":
+            # Click-to-speak auto-endpointing: wait for speech, then commit on natural pause.
+            if probability >= 0.55:
+                self._speech += 1
+                self._quiet = 0
+                self._discard_spec()
+            else:
+                self._quiet += 1
+                if self._speech > 0:
+                    if self._quiet == 3:
+                        self._spec = self._infer()
+                    hangover = 21 if self._speech * FRAME >= 1.2 * RATE else (9 if self._speech < 5 else 13)
+                    if self._quiet >= hangover:
+                        self._commit()
+                elif self._quiet >= 188:  # ~6s of complete silence after clicking -> cancel cleanly
+                    self.cancel()
         elif probability >= 0.6:
             self._speech += 1
             self._quiet = 0
@@ -358,38 +478,52 @@ class VoiceEngine:
             return
         samples = np.asarray(samples, np.float32).reshape(-1)
         while samples.size:
-            detect = self.handsfree and self._mode != "ptt"
+            detect = (self.handsfree and self._mode != "ptt") or self._mode == "once"
             n = min(samples.size, FRAME - self._filled if detect else len(self._ring))
             if self.listening:
                 n = min(n, MAX_AUDIO - self._length)
             chunk, samples = samples[:n], samples[n:]
             self._append_ring(chunk)
+            now = perf_counter()
             if self.listening:
                 self._chunks.append(chunk.copy())
                 self._length += n
-                now = perf_counter()
-                if now - self._last_level >= 1 / 20:
+                if now - self._last_level >= 1 / 30:
                     self._last_level = now
-                    win_n = min(self._valid, 1280)  # 80 ms sliding window for smooth waveform
-                    win = self._ring.take(np.arange(self._pos - win_n, self._pos), mode="wrap")
-                    rms = float(np.sqrt(np.mean(win ** 2)))
-                    peak = float(np.max(np.abs(win)))
-                    level = min(1.0, max(0.0, (rms - 0.0025) * 32.0 + peak * 9.0))
+                    level, bands = self._analyze_audio()
                     self._emit(self.on_level, level)
-                    self._emit(
-                        self.on_hud,
-                        HudEvent("listening", transcript=self._partial_text, level=level, handsfree=self.handsfree),
-                    )
+                    if self.on_audio is not None:
+                        self._emit(
+                            self.on_audio,
+                            HudAudioEvent(
+                                capture_id=self._capture_id,
+                                level=level,
+                                bands=bands,
+                            ),
+                        )
+                    else:
+                        self._emit(
+                            self.on_hud,
+                            HudEvent(
+                                "listening",
+                                transcript=self._partial_text,
+                                level=level,
+                                bands=bands,
+                                handsfree=self.handsfree,
+                                capture_id=self._capture_id,
+                            ),
+                        )
                 if (
-                    self._length >= int(0.25 * RATE)
-                    and now - self._last_partial >= 0.28
+                    self._length >= int(0.30 * RATE)
+                    and now - self._last_partial >= 0.42
+                    and self._quiet == 0
                     and self._partial_future is None
                     and self._spec is None
                     and self._worker is not None
                 ):
                     self._last_partial = now
                     self._partial_future = self._infer()
-                    self._track(self._poll_partial(self._partial_future, self._generation))
+                    self._track(self._poll_partial(self._partial_future, self._generation, self._capture_id))
                 if self._length == MAX_AUDIO:
                     self._commit()
                     continue

@@ -232,3 +232,23 @@ def test_live_snapshot_latency():
         finally:
             await client.stop()
     asyncio.run(check())
+
+
+def test_conversational_local_routes():
+    from skydive.hypr.apps import AppEntry
+    from skydive.router.parser import CommandRouter
+
+    chrome = AppEntry("chromium.desktop", "Chromium", ("chromium", "chrome"), "chromium")
+    apps = Mock()
+    apps.resolve.side_effect = lambda q: chrome if q.strip().casefold() in ("chrome", "chromium") else None
+    router = CommandRouter(apps)
+
+    r1 = router.route("Skydave, can I just open up workspace number three?")
+    assert isinstance(r1, LocalAction) and r1.action == "workspace.switch" and r1.args == {"workspace": 3}
+
+    r2 = router.route("Uh can I just switch back to uh workspace number two?")
+    assert isinstance(r2, LocalAction) and r2.action == "workspace.switch" and r2.args == {"workspace": 2}
+
+    r3 = router.route("Okay, uh can you just open up uh Chrome here?")
+    assert isinstance(r3, LocalAction) and r3.action == "app.open"
+    assert r3.args == {"app": "chromium.desktop", "current_workspace": True}

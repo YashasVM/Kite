@@ -11,7 +11,7 @@ _NUMBER = r"(?:[0-9]{1,3}|" + "|".join(_VALUES) + ")"
 _WS_VALUES = {**_VALUES, "to": 2, "too": 2, "for": 4}
 _ZEN = "(?:" + "|".join(map(re.escape, ZEN_ALIASES)) + ")"
 _URL = r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?"
-_WAKE = r"(?:skydive|skydev|sky dive|sky)"
+_WAKE = r"(?:skydive|skydave|skydrive|skydev|kydive|scydive|sky\s*dive|sky\s*drive|sky)"
 _WS = rf"(?:work\s*space|desktop)\s*(?:number\s*|#\s*)?({_NUMBER}|too|to|for)"
 _VISION = re.compile(r"\b(?:click|press|scroll|read|type|typing|drag|hover|pointer|cursor|on (?:the |my |your )?screen|screen contents|look at)\b")
 _COMPOUND = re.compile(r"\b(?:then|and|afterwards|before|after)\b|[;\n]")
@@ -41,7 +41,7 @@ class CommandRouter:
     def route(self, transcript: str) -> RouteResult:
         clean = " ".join(transcript.split()).strip(" .,!?")
         clean = re.sub(
-            rf"^(?:(?:(?:hey|ok|yo)(?: {_WAKE})?|{_WAKE}|please|just|uh|um|(?:can|could|would) you)[, ]+)+",
+            rf"^(?:(?:(?:hey|okay|ok|yo)(?: {_WAKE})?|{_WAKE}|please|just|uh|um|(?:can|could|would) (?:you|i|we))[, .!?]+)+",
             "",
             clean,
             flags=re.I,
@@ -98,7 +98,7 @@ class CommandRouter:
 
         if _COMPOUND.search(text):
             return escalate("compound_command")
-        if m := re.fullmatch(rf"(?:(?:switch|go|jump|change|focus|open)(?: to)? )?{_WS}", text):
+        if m := re.fullmatch(rf"(?:(?:switch(?: back)?|go(?: back)?|jump|change|focus|open(?: up)?)(?: to)? )?{_WS}", text):
             if n := _number(m[1], _WS_VALUES):
                 return local("workspace.switch", workspace=n)
         for action, pattern in _SIMPLE.items():
@@ -117,7 +117,7 @@ class CommandRouter:
                 elif direction or verb not in (None, "turn"):
                     down = direction == "down" or verb in ("lower", "decrease", "turn down")
                     return local(action, delta=-value if down else value)
-        if m := re.fullmatch(r"(open|launch|start|run|focus(?: on)?|switch to|go to|bring up) (?:it )?(?:the )?(.+)", text):
+        if m := re.fullmatch(r"(open up|open|launch|start|run|focus(?: on)?|switch to|go to|bring up) (?:it )?(?:the )?(.+)", text):
             verb, query = m.groups()
             args = {}
             if ws := re.search(rf" (?:(?:on|in|at|to) )?{_WS}$", query):
@@ -125,6 +125,9 @@ class CommandRouter:
                 if not args["workspace"]:
                     return escalate("invalid_workspace")
                 query = query[:ws.start()]
+            elif here := re.search(r" (?:here|on this workspace|in this workspace)$", query):
+                args["current_workspace"] = True
+                query = query[:here.start()]
             if app := self.apps.resolve(query):
                 action = "app.focus" if verb.startswith(("focus", "switch", "go")) else "app.open"
                 return local(action, 1, app=app.desktop_id, **args)

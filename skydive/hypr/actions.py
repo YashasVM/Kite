@@ -82,10 +82,11 @@ class LocalExecutor:
             raise ValueError("Application not installed")
         desktop = await self.hypr.snapshot()
         workspace = action.args.get("workspace")
+        current_only = bool(action.args.get("current_workspace"))
         target = workspace if workspace is not None else desktop.active_workspace
         matches = [w for w in desktop.windows if w.app_class.casefold() == app.wm_class.casefold()]
         candidates = [w for w in matches if w.workspace_id == target]
-        if workspace is None and not candidates:
+        if workspace is None and not current_only and not candidates:
             candidates = matches
         if candidates:
             window = next((w for w in candidates if w.address == desktop.active_window), candidates[0])

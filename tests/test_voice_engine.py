@@ -200,3 +200,32 @@ def test_mic_unavailable(monkeypatch):
         await engine.stop()
     monkeypatch.setattr(sd, "InputStream", Mock(side_effect=sd.PortAudioError("no device")))
     asyncio.run(run())
+
+
+def test_fft_spectrum_emits_independent_audio_frames_only_while_capturing():
+    async def run():
+        hud, audio_frames = [], []
+        engine = await setup_engine(on_hud=hud.append, on_audio=audio_frames.append)
+        engine.set_handsfree(True)
+        # In hands-free standby (not actively capturing), audio must NOT spam state events.
+        t = np.arange(1024, dtype=np.float32) / RATE
+        quiet_tone = (0.01 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+        hud.clear()
+        engine.feed_audio(quiet_tone)
+        assert not audio_frames and not hud
+
+        # During active PTT capture, independent HudAudioEvent frames carry 9-band FFT data
+        # without clobbering state events.
+        engine.ptt_down()
+        tone = (0.12 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+        engine.feed_audio(tone)
+        assert audio_frames, "Expected independent HudAudioEvent during capture"
+        ev = audio_frames[-1]
+        assert ev.type == "audio" and len(ev.bands) == 9 and ev.capture_id > 0
+        assert 0.1 < ev.level < 0.98
+        assert max(ev.bands[2:5]) > ev.bands[8] + 0.25
+        # Only the initial listening state event was emitted, not per-frame state overwrites.
+        assert len([e for e in hud if e.state == "listening"]) == 1
+        await engine.stop()
+
+    asyncio.run(run())

@@ -14,11 +14,12 @@ import shlex
 import signal
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 _FILLER_ONLY = re.compile(r"^(?:uh+|um+|hm+|ah+|er+|mm+|oh+|okay|ok)[.,!? ]*$", re.I)
-_WAKE_WORD = re.compile(r"\b(?:sky\s*dive|skydev|kydive|hey\s+sky)\b", re.I)
+_WAKE_WORD = re.compile(r"\b(?:sky\s*dive|sky\s*drive|skydrive|skydev|kydive|scydive|hey\s+sky)\b", re.I)
 _URGENT_VOICE = re.compile(
     r"^(?:stop|cancel|abort|never\s*mind|(?:stop|pause)\s+listening|(?:close|quit|exit|shut\s*down)\s+(?:sky\s*dive|skydev|yourself))$",
     re.I,
@@ -34,6 +35,7 @@ from skydive.protocol import (
     CTL_SOCK,
     EscalateAction,
     ExecutionResult,
+    HudAudioEvent,
     HudEvent,
     LocalAction,
     PID_FILE,
@@ -91,6 +93,9 @@ class SkydiveDaemon:
             on_stop=self._on_emergency_stop,
             on_quit=self._on_hud_quit,
             on_toggle_handsfree=self._on_hud_toggle_handsfree,
+            on_toggle_ptt=self._on_hud_toggle_ptt,
+            on_confirm=self._on_hud_confirm,
+            on_reject=self._on_hud_reject,
         )
         self.a11y = A11yClient()
         self.browser = ZenInspector()
@@ -99,12 +104,17 @@ class SkydiveDaemon:
         self._active_text = ""
         self._pending_confirm = None
         self._workspace = None
+        self._hud_revision = 0
+        self._hud_state = "idle"
+        self._hud_capture_id = 0
         self.working_memory = dict(previous_workspace=None, last_apps=[], last_urls=[],
                                    pending_question=None, pending_confirmation=None)
         self.voice = VoiceEngine(
             on_barge_in=self._on_barge_in,
             on_transcript=self._on_voice_transcript,
             on_hud=self._on_hud_event,
+            on_audio=self._on_hud_audio,
+            on_partial=self._on_voice_partial,
             start_mic=enable_mic,
         )
 
@@ -116,6 +126,7 @@ class SkydiveDaemon:
         self._active_task: asyncio.Task[Any] | None = None
         self._history: deque[dict[str, Any]] = deque(maxlen=8)
         self._handsfree = False
+        self._require_wake_word = False
         self._muted = False
         self._started_at = 0.0
         self._last_interaction_at = 0.0
@@ -209,20 +220,73 @@ class SkydiveDaemon:
         await self._stop_event.wait()
 
     async def _on_hud_event(self, event: HudEvent) -> None:
-        if hasattr(event, "handsfree"):
-            event = replace(event, handsfree=self._handsfree)
+        # Hands-free armed without an active capture stays compact idle
+        if event.state == "listening" and event.capture_id == 0:
+            event = replace(event, state="idle")
+        self._hud_revision += 1
+        self._hud_state = event.state
+        self._hud_capture_id = event.capture_id
+        event = replace(event, handsfree=self._handsfree, revision=self._hud_revision)
         await self.hud.broadcast(event)
+
+    async def _on_hud_audio(self, audio: HudAudioEvent) -> None:
+        if self._hud_state == "listening" and audio.capture_id == self._hud_capture_id:
+            await self.hud.broadcast_audio(audio)
+
+    async def _on_voice_partial(self, payload: tuple[str, int]) -> None:
+        text, capture_id = payload
+        if self._hud_state == "listening" and capture_id == self._hud_capture_id:
+            await self._on_hud_event(
+                HudEvent("listening", transcript=text, capture_id=capture_id)
+            )
+
+    async def _on_hud_toggle_ptt(self) -> None:
+        self.voice.toggle_once()
 
     async def _on_hud_toggle_handsfree(self) -> None:
         self._handsfree = not self._handsfree
         self.voice.set_handsfree(self._handsfree)
         await self._on_hud_event(
             HudEvent(
-                state="listening" if self._handsfree else "idle",
+                state="idle",
                 summary=f"Hands-free {'ON' if self._handsfree else 'OFF'}",
                 tier="local",
             )
         )
+
+    async def _resolve_pending_confirm(self, confirm_id: str, approved: bool) -> None:
+        pending = self._pending_confirm
+        if not pending:
+            return
+        if confirm_id and pending.get("id") != confirm_id:
+            return
+        self._pending_confirm = None
+        self.working_memory["pending_confirmation"] = None
+        if time.monotonic() > pending.get("expires_at", float("inf")):
+            await self._on_hud_event(
+                HudEvent("error", pending.get("description", ""), "Confirmation expired", "local")
+            )
+            return
+        await self.tts.stop()
+        if not approved:
+            await self._on_hud_event(HudEvent("idle"))
+            self._history.append(dict(user="no", summary="Cancelled", tier="local"))
+            return
+        ok = True
+        try:
+            summary = await self._run_shell(pending["action"][1])
+        except (RuntimeError, OSError, ValueError) as exc:
+            ok, summary = False, str(exc)
+        await self._on_hud_event(
+            HudEvent("done" if ok else "error", pending.get("description", ""), summary, "local")
+        )
+        self._history.append(dict(user="yes", summary=summary, tier="local"))
+
+    async def _on_hud_confirm(self, confirm_id: str = "") -> None:
+        self._spawn(self._resolve_pending_confirm(confirm_id, True))
+
+    async def _on_hud_reject(self, confirm_id: str = "") -> None:
+        self._spawn(self._resolve_pending_confirm(confirm_id, False))
 
     async def _on_hud_quit(self) -> None:
         log.info("Quit requested — shutting down Skydive daemon and HUD")
@@ -255,34 +319,47 @@ class SkydiveDaemon:
             pass
         await self._on_hud_event(HudEvent(state="idle", summary="Stopped", tier="local"))
 
-    async def _on_voice_transcript(self, transcript: str, asr_ms: float) -> None:
+    async def _on_voice_transcript(self, transcript: str, asr_ms: float, *, origin: str = "vad") -> None:
         text = transcript.strip()
         if not text or len(re.sub(r"[^a-zA-Z0-9]", "", text)) < 2 or _FILLER_ONLY.match(text):
-            await self._on_hud_event(HudEvent(state="idle"))
+            if not self._op_lock.locked() and not self._pending_confirm:
+                await self._on_hud_event(HudEvent(state="idle"))
             return
-        # In hands-free mode, gate on wake word, urgent control, pending question/confirm,
-        # or active 12s follow-up window so random speech / thinking out loud never triggers Skydive.
         now = time.monotonic()
+        is_ptt = origin == "ptt"
         route_peek = self.router.route(text)
         is_skydive_ctrl = isinstance(route_peek, LocalAction) and route_peek.action.startswith("skydive.")
+        has_wake = bool(_WAKE_WORD.search(text))
+        is_urgent = bool(_URGENT_VOICE.match(text.strip(" .,!?")))
+
+        # Optional wake-word gating (off by default when user explicitly turns listening ON).
         if (
             self._handsfree
+            and self._require_wake_word
+            and not is_ptt
             and not self._op_lock.locked()
             and not self._pending_confirm
             and not self.working_memory.get("pending_question")
             and not is_skydive_ctrl
-            and not _WAKE_WORD.search(text)
-            and not _URGENT_VOICE.match(text.strip(" .,!?"))
+            and not has_wake
+            and not is_urgent
             and (now - self._last_interaction_at) > _FOLLOWUP_WINDOW_S
         ):
-            log.debug("Hands-free ignored (no wake word): %r", text)
+            log.info("Hands-free ignored (no wake word): %r", text)
             await self._on_hud_event(HudEvent(state="idle"))
             return
-        self._last_interaction_at = now
-        log.info("Voice transcript (%.0f ms): %r", asr_ms, text)
+
+        # While an operation is actively running, ignore ambient background speech
+        # unless the user explicitly used PTT, the wake word, or an urgent stop command.
         if self._op_lock.locked() and not self._pending_confirm:
-            route = self.router.route(text)
-            if not (isinstance(route, LocalAction) and route.action.startswith("skydive.")):
+            if not (is_ptt or has_wake or is_urgent or is_skydive_ctrl):
+                log.debug("Ignored background speech during active task: %r", text)
+                return
+
+        self._last_interaction_at = now
+        log.info("Voice transcript (%s, %.0f ms): %r", origin, asr_ms, text)
+        if self._op_lock.locked() and not self._pending_confirm:
+            if not is_skydive_ctrl:
                 previous = self._active_text
                 active = self._active_task
                 self._op_generation += 1
@@ -318,20 +395,29 @@ class SkydiveDaemon:
             self._active_task = asyncio.current_task()
             try:
                 if self._pending_confirm:
-                    pending, self._pending_confirm = self._pending_confirm, None
-                    self.working_memory["pending_confirmation"] = None
-                    reply = transcript.casefold().strip(" .,!?")
-                    if reply in {"yes", "confirm", "go ahead", "do it", "no", "cancel", "stop"}:
-                        await self.tts.stop()
-                        ok, summary = True, "Cancelled"
-                        if reply in {"yes", "confirm", "go ahead", "do it"}:
-                            try:
-                                summary = await self._run_shell(pending["action"][1])
-                            except (RuntimeError, OSError, ValueError) as exc:
-                                ok, summary = False, str(exc)
-                        await self._on_hud_event(HudEvent("done" if ok else "error", transcript, summary, "local"))
-                        self._history.append(dict(user=transcript, summary=summary, tier="local"))
-                        return ExecutionResult(ok, summary, "local", (time.perf_counter() - t0) * 1000, transcript)
+                    pending = self._pending_confirm
+                    if time.monotonic() > pending.get("expires_at", float("inf")):
+                        self._pending_confirm = None
+                        self.working_memory["pending_confirmation"] = None
+                    else:
+                        reply = transcript.casefold().strip(" .,!?")
+                        if reply in {"yes", "confirm", "go ahead", "do it", "no", "cancel", "stop"}:
+                            self._pending_confirm = None
+                            self.working_memory["pending_confirmation"] = None
+                            await self.tts.stop()
+                            ok, summary = True, "Cancelled"
+                            if reply in {"yes", "confirm", "go ahead", "do it"}:
+                                try:
+                                    summary = await self._run_shell(pending["action"][1])
+                                except (RuntimeError, OSError, ValueError) as exc:
+                                    ok, summary = False, str(exc)
+                            await self._on_hud_event(
+                                HudEvent("done" if ok else "error", transcript, summary, "local")
+                            )
+                            self._history.append(dict(user=transcript, summary=summary, tier="local"))
+                            return ExecutionResult(
+                                ok, summary, "local", (time.perf_counter() - t0) * 1000, transcript
+                            )
                 if self.working_memory["pending_question"]:
                     route = EscalateAction(transcript=transcript, reason="question_reply")
                 return await self._execute_command(transcript, asr_ms, use_astra, source, t0, route)
@@ -420,8 +506,10 @@ class SkydiveDaemon:
             HudEvent(
                 state="thinking",
                 transcript=transcript,
-                summary=f"Thinking ({tier_name})...",
+                summary=f"Thinking ({tier_name})…",
                 tier=tier_name,
+                kind="thinking",
+                progress=-1.0,
             )
         )
 
@@ -436,21 +524,30 @@ class SkydiveDaemon:
             self._observe_workspace(snap.active_workspace)
             pid = next((w.pid for w in snap.windows if w.address == snap.active_window), None)
             bounds.clear()
-            ui = tabs = ""
-            if pid:
+
+            async def _fetch_a11y() -> str:
+                if not pid:
+                    return ""
                 try:
-                    async with asyncio.timeout(0.2):
+                    async with asyncio.timeout(0.18):
                         elements = await self.a11y.snapshot(pid=pid)
-                        ui = A11yClient.compact_text(elements)
                         bounds.update((e.id, e.bounds) for e in elements)
+                        return A11yClient.compact_text(elements)
                 except Exception:
                     log.debug("Accessibility snapshot unavailable", exc_info=True)
-            if any("zen" in w.app_class.lower() for w in snap.windows):
+                    return ""
+
+            async def _fetch_tabs() -> str:
+                if not any("zen" in w.app_class.lower() for w in snap.windows):
+                    return ""
                 try:
-                    async with asyncio.timeout(0.2):
-                        tabs = await asyncio.to_thread(self.browser.compact_tabs)
+                    async with asyncio.timeout(0.18):
+                        return await asyncio.to_thread(self.browser.compact_tabs)
                 except Exception:
                     log.debug("Zen tabs unavailable", exc_info=True)
+                    return ""
+
+            ui, tabs = await asyncio.gather(_fetch_a11y(), _fetch_tabs())
             return dict(desktop=snap.compact_text(), ui_elements=ui, browser_tabs=tabs,
                         working_memory={**self.working_memory, "pending_question": previous_question})
 
@@ -580,6 +677,9 @@ class SkydiveDaemon:
                 button = "right" if kind == "rc" else "left"
                 count = 2 if kind == "dc" else 1
                 await self.vinput.click(lx, ly, button=button, count=count)
+                # Give Wayland popup context menus time to render before the next screenshot.
+                if kind == "rc":
+                    await asyncio.sleep(0.14)
                 return f"clicked {button}x{count} at ({lx:.0f},{ly:.0f})"
             if kind == "t":
                 await self.vinput.type_text(str(action[1]))
@@ -594,9 +694,15 @@ class SkydiveDaemon:
                 target = action[1]
                 cmd = target if isinstance(target, str) else shlex.join(target)
                 if _DESTRUCTIVE.search(cmd.replace("'", "").replace('"', "")):
-                    self._pending_confirm = {"action": action, "description": cmd}
+                    confirm_id = uuid.uuid4().hex[:12]
+                    self._pending_confirm = {
+                        "id": confirm_id,
+                        "action": action,
+                        "description": cmd,
+                        "expires_at": time.monotonic() + 30.0,
+                    }
                     self.working_memory["pending_confirmation"] = cmd
-                    return AwaitReply(f"Confirm: run {cmd}? Say yes to proceed or no to cancel.")
+                    return AwaitReply(f"Run this command? Say yes to proceed or no to cancel.")
                 return await self._run_shell(target)
             raise RuntimeError(f"unknown step {kind}")
 
@@ -645,6 +751,8 @@ class SkydiveDaemon:
             # Silent completion: collapse calmly without distracting popup
             await self._on_hud_event(HudEvent(state="idle"))
         else:
+            confirm_cmd = self._pending_confirm["description"] if self._pending_confirm else ""
+            confirm_id = self._pending_confirm.get("id", "") if self._pending_confirm else ""
             await self._on_hud_event(
                 HudEvent(
                     state="done" if res.ok else "error",
@@ -652,6 +760,10 @@ class SkydiveDaemon:
                     summary=res.summary,
                     tier=res.tier,
                     latency_ms=round(res.latency_ms, 1),
+                    command=confirm_cmd,
+                    kind="confirm" if confirm_cmd else "",
+                    confirm_id=confirm_id,
+                    progress=1.0 if res.ok and not confirm_cmd else -1.0,
                 )
             )
         if self._pending_confirm:
@@ -664,6 +776,18 @@ class SkydiveDaemon:
 
     async def _run_shell(self, target):
         argv = ["bash", "-lc", target] if isinstance(target, str) else target
+        cmd_preview = (target if isinstance(target, str) else shlex.join(target)).strip().splitlines()[0][:72]
+        await self._on_hud_event(
+            HudEvent(
+                state="acting",
+                transcript=self._active_text or cmd_preview,
+                summary="Running command",
+                tier="local",
+                command=cmd_preview,
+                kind="command",
+                progress=-1.0,
+            )
+        )
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdout=asyncio.subprocess.PIPE,
@@ -714,7 +838,7 @@ class SkydiveDaemon:
                 resp["handsfree"] = val
                 await self._on_hud_event(
                     HudEvent(
-                        state="listening" if val else "idle",
+                        state="idle",
                         summary=f"Hands-free {'ON' if val else 'OFF'}",
                         tier="local",
                     )
@@ -750,6 +874,8 @@ class SkydiveDaemon:
                     "handsfree": self._handsfree,
                     "muted": self._muted,
                     "tts": self.tts.enabled,
+                    "voice_ready": self.voice.ready,
+                    "mic_available": self.voice.mic_available,
                     "active_workspace": snap.active_workspace,
                     "windows": len(snap.windows),
                     "sessions_dir": str(sessions_dir()),

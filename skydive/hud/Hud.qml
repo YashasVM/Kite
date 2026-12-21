@@ -6,31 +6,106 @@ import Quickshell.Wayland
 
 ShellRoot {
     id: root
-    property var event: ({state: "idle"})
+
+    property var event: ({type: "state", revision: 0, state: "idle"})
+    property int revision: 0
+    property real audioLevel: 0
+    property var audioBands: [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    property bool justCopied: false
+    property bool runningVisible: false
+
     readonly property string phase: event.state || "idle"
-    readonly property bool micArmed: Boolean(event.handsfree) || phase === "listening"
+    readonly property string kind: event.kind || ""
+    readonly property int captureId: Number(event.capture_id || 0)
+    readonly property string confirmId: event.confirm_id || ""
+    readonly property bool handsfree: Boolean(event.handsfree)
     readonly property bool listening: phase === "listening"
-    readonly property bool busy: phase === "thinking" || phase === "acting"
+    readonly property bool thinking: phase === "thinking"
+    readonly property bool acting: phase === "acting"
+    readonly property bool busy: thinking || acting
+    readonly property bool isCommand: acting && (kind === "command" || activeCommand.length > 0)
+    readonly property bool isConfirm: kind === "confirm"
     readonly property bool finished: phase === "done" || phase === "error"
-    readonly property bool expanded: listening || busy || finished
     readonly property string reply: finished ? (event.summary || "").trim() : ""
     readonly property string transcript: (event.transcript || "").trim()
-    readonly property real level: Math.max(0, Math.min(1, event.level || 0))
+    readonly property string activeCommand: (event.command || "").trim()
+    readonly property string statusSummary: (event.summary || "").trim()
+    readonly property real progress: (event.progress !== undefined && event.progress !== null) ? Number(event.progress) : -1
 
-    function send(command: string) {
+    readonly property bool briefSuccess: phase === "done" && !isConfirm && reply.length > 0 && reply.length <= 28 && !reply.includes("\n")
+    readonly property bool expandedCard: finished && !briefSuccess
+
+    readonly property string visualMode: {
+        if (listening) return "listening"
+        if (acting && runningVisible) return "running"
+        if (thinking || acting) return "thinking"
+        if (isConfirm) return "confirm"
+        if (briefSuccess) return "brief"
+        if (expandedCard) return "answer"
+        return "idle"
+    }
+
+    readonly property var waveEnvelope: [0.60, 0.78, 0.90, 0.97, 1.0, 0.97, 0.90, 0.78, 0.60]
+
+    function bandEnergy(idx: int): real {
+        if (audioBands && audioBands.length > idx) {
+            const v = Number(audioBands[idx])
+            if (!isNaN(v)) return Math.max(0, Math.min(1, v))
+        }
+        return 0
+    }
+
+    function send(payload) {
         if (!socket.connected) return
-        socket.write(JSON.stringify({cmd: command}) + "\n")
+        socket.write(JSON.stringify(payload) + "\n")
         socket.flush()
     }
 
     function dismiss() {
         collapse.stop()
-        root.event = {state: "idle", handsfree: root.micArmed}
+        root.event = {type: "state", revision: root.revision, state: "idle", handsfree: root.handsfree}
+    }
+
+    onActingChanged: {
+        if (acting) {
+            // Delay expanding into running pill by 140ms so instantaneous tasks never flash.
+            if (visualMode === "thinking" || visualMode === "running") {
+                runningVisible = true
+            } else {
+                runningDelay.restart()
+            }
+        } else {
+            runningDelay.stop()
+            runningVisible = false
+        }
+    }
+
+    onListeningChanged: {
+        if (!listening) {
+            audioLevel = 0
+            audioBands = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+        }
+    }
+
+    Timer {
+        id: runningDelay
+        interval: 140
+        onTriggered: if (root.acting) root.runningVisible = true
+    }
+
+    Timer {
+        id: copiedReset
+        interval: 1400
+        onTriggered: root.justCopied = false
     }
 
     Timer {
         id: collapse
-        interval: root.reply.length > 40 || root.reply.includes("\n") ? 15000 : 6500
+        interval: {
+            if (root.briefSuccess) return 900
+            if (root.phase === "error") return 8000
+            return 15000
+        }
         onTriggered: root.dismiss()
     }
 
@@ -45,376 +120,884 @@ ShellRoot {
         id: socket
         path: Quickshell.env("XDG_RUNTIME_DIR") + "/skydive/hud.sock"
         connected: true
-        onConnectedChanged: if (!connected) {
-            collapse.stop()
-            root.event = {state: "idle"}
+        onConnectedChanged: {
+            if (!connected) {
+                collapse.stop()
+                root.revision = 0
+                root.event = {type: "state", revision: 0, state: "idle"}
+            } else {
+                root.revision = 0
+            }
         }
         parser: SplitParser {
             splitMarker: "\n"
             onRead: data => {
                 let next
                 try { next = JSON.parse(data) } catch (error) { return }
-                if (!next || !next.state) return
+                if (!next) return
+
+                // Independent audio frames never change phase or dismissal timers.
+                if (next.type === "audio") {
+                    if (root.listening && Number(next.capture_id || 0) === root.captureId) {
+                        root.audioLevel = Math.max(0, Math.min(1, Number(next.level || 0)))
+                        if (Array.isArray(next.bands) && next.bands.length === 9) {
+                            root.audioBands = next.bands
+                        }
+                    }
+                    return
+                }
+
+                if (!next.state) return
+                const nextRev = Number(next.revision || 0)
+                // Accept monotonic revisions, or reset on a new daemon session.
+                if (nextRev > 0 && root.revision > 0 && nextRev < root.revision && nextRev > 2) {
+                    return
+                }
+                if (nextRev > 0) root.revision = nextRev
+
                 collapse.stop()
                 root.event = next
-                if (root.finished && !hover.hovered) collapse.restart()
+                if (root.finished && !hover.hovered && !root.isConfirm) {
+                    collapse.restart()
+                }
             }
         }
     }
 
-    component Control: Rectangle {
-        id: button
-        required property string label
-        signal clicked()
-        QQC.ToolTip.text: label
-        QQC.ToolTip.visible: area.containsMouse && button.visible && button.enabled
-        QQC.ToolTip.delay: 450
-        width: 28
-        height: 28
-        radius: 14
-        color: area.pressed ? "#38ffffff" : area.containsMouse ? "#25ffffff" : "#10ffffff"
-        MouseArea {
-            id: area
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: button.clicked()
+    // Smooth staggered content container: fades out fast (70ms), fades in after 85ms (135ms)
+    component IslandLayer: Item {
+        id: layer
+        required property bool active
+        property real targetOpacity: active ? 1.0 : 0.0
+        opacity: 0
+        visible: opacity > 0.01
+        enabled: active
+
+        SequentialAnimation {
+            id: showAnim
+            PauseAnimation { duration: 85 }
+            NumberAnimation {
+                target: layer
+                property: "opacity"
+                to: 1.0
+                duration: 135
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        NumberAnimation {
+            id: hideAnim
+            target: layer
+            property: "opacity"
+            to: 0.0
+            duration: 70
+            easing.type: Easing.OutQuad
+        }
+
+        onActiveChanged: {
+            if (active) {
+                hideAnim.stop()
+                showAnim.restart()
+            } else {
+                showAnim.stop()
+                hideAnim.restart()
+            }
+        }
+
+        Component.onCompleted: {
+            if (active) opacity = 1.0
         }
     }
 
     PanelWindow {
-        anchors.bottom: true
-        margins.bottom: 2
-        implicitWidth: 560
-        implicitHeight: 340
+        anchors.top: true
+        margins.top: 8
+        implicitWidth: 460
+        implicitHeight: 320
         color: "transparent"
-        mask: Region { item: shell }
-        exclusionMode: ExclusionMode.Ignore
+
+        exclusionMode: ExclusionMode.Normal
+        exclusiveZone: 0
+
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.namespace: "skydive"
 
-        // Leave room for the shadow inside the fixed surface and outside the input mask.
-        Repeater {
-            model: 3
-            Rectangle {
-                required property int index
-                readonly property int spread: 8 - index * 3
-                anchors.centerIn: shell
-                anchors.verticalCenterOffset: 8 - index * 2
-                width: shell.width + 2 * spread
-                height: shell.height + 2 * spread
-                radius: shell.radius + spread
-                color: ["#06000000", "#0b000000", "#16000000"][index]
-            }
-        }
+        mask: Region { item: shell }
 
+        // Pure matte jet-black Apple Dynamic Island capsule anchored top-center, expanding downward.
         Rectangle {
             id: shell
-            anchors.bottomMargin: 16
-            anchors.bottom: parent.bottom
+            anchors.top: parent.top
             anchors.horizontalCenter: parent.horizontalCenter
-            width: root.expanded ? 460 : 136
-            height: !root.expanded ? 34 : root.reply ? 76 + viewport.height : 48
-            radius: Math.min(height / 2, 24)
-            color: "#ec101218"
-            border.color: "#1cffffff"
+
+            readonly property int morphDuration: {
+                if (root.visualMode === "idle") return 240
+                if (root.visualMode === "listening") return 260
+                if (root.visualMode === "thinking" || root.visualMode === "running") return 220
+                return 320
+            }
+
+            readonly property int morphEasing: root.visualMode === "idle" ? Easing.InOutCubic : Easing.OutQuart
+
+            width: {
+                if (root.visualMode === "idle") return 138
+                if (root.visualMode === "listening") return 248
+                if (root.visualMode === "thinking") return 232
+                if (root.visualMode === "running") return 312
+                if (root.visualMode === "brief") return 156
+                if (root.visualMode === "confirm") return 408
+                return 392
+            }
+
+            height: {
+                if (root.visualMode === "idle") return 34
+                if (root.visualMode === "listening") return 42
+                if (root.visualMode === "thinking") return 44
+                if (root.visualMode === "running") return 54
+                if (root.visualMode === "brief") return 36
+                if (root.visualMode === "confirm") {
+                    return Math.max(148, Math.min(280, 108 + confirmCmdText.implicitHeight))
+                }
+                return Math.max(96, Math.min(280, 68 + answerViewport.height))
+            }
+
+            radius: Math.min(height / 2, 26)
+            color: "#000000"
+            border.color: "#1CFFFFFF"
             border.width: 1
+            antialiasing: true
+            smooth: true
+            layer.enabled: true
+            layer.smooth: true
+            layer.samples: 4
             clip: true
 
-            Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 1
-                width: shell.width - 2 * shell.radius
-                height: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0; color: "transparent" }
-                    GradientStop { position: 0.5; color: "#14ffffff" }
-                    GradientStop { position: 1; color: "transparent" }
-                }
-            }
-
             Behavior on width {
-                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                NumberAnimation { duration: shell.morphDuration; easing.type: shell.morphEasing }
             }
             Behavior on height {
-                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                NumberAnimation { duration: shell.morphDuration; easing.type: shell.morphEasing }
             }
 
             HoverHandler {
                 id: hover
                 onHoveredChanged: {
                     if (hovered) collapse.stop()
-                    else if (root.finished) collapse.restart()
+                    else if (root.finished && !root.isConfirm) collapse.restart()
                 }
             }
 
-            MouseArea {
-                anchors.fill: parent
-                anchors.rightMargin: 34
-                enabled: !root.expanded
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.send("toggle_handsfree")
+            // ═══════════════════════════════════════════════════════════════
+            // 1. IDLE / ARMED COMPACT PILL (138 x 34)
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "idle"
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 138
+                height: 34
+
+                MouseArea {
+                    id: idleMouse
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.right: quitBtn.left
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) {
+                            root.send({cmd: "toggle_ptt"})
+                        } else {
+                            root.send({cmd: "toggle_handsfree"})
+                        }
+                    }
+
+                    QQC.ToolTip.text: root.handsfree
+                        ? "Listening · Click to turn off"
+                        : "Click to start listening"
+                    QQC.ToolTip.visible: containsMouse && root.visualMode === "idle"
+                    QQC.ToolTip.delay: 500
+                }
+
                 Row {
-                    anchors.centerIn: parent
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.leftMargin: 14
                     spacing: 8
-                    opacity: root.expanded ? 0 : 1
-                    Behavior on opacity { NumberAnimation { duration: 70 } }
+
+                    // Apple-style active green dot when ON, muted mic glyph when OFF
                     Rectangle {
+                        visible: root.handsfree
                         anchors.verticalCenter: parent.verticalCenter
                         width: 6
                         height: 6
                         radius: 3
-                        color: root.micArmed ? "#83d8aa" : hover.hovered ? "#edf3ff" : "#99a6bc"
+                        antialiasing: true
+                        color: "#30D158"
                     }
+
+                    Canvas {
+                        id: idleMic
+                        visible: !root.handsfree
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 14
+                        height: 14
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            ctx.strokeStyle = "#8E8E93"
+                            ctx.lineWidth = 1.4
+                            ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.roundedRect(4.8, 1.5, 4.4, 7.0, 2.2, 2.2)
+                            ctx.moveTo(2.8, 6.8)
+                            ctx.arc(7.0, 6.8, 4.2, Math.PI, 0, true)
+                            ctx.moveTo(7.0, 11.0)
+                            ctx.lineTo(7.0, 13.0)
+                            ctx.stroke()
+                        }
+                    }
+
                     Text {
-                        text: root.micArmed ? "Listening" : "Skydive"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.handsfree ? "Listening" : "Skydive"
+                        font.family: "Adwaita Sans"
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: root.handsfree ? "#F5F5F7" : "#A1A1A6"
+                    }
+                }
+
+                // Minimal monochrome power/quit button on right end of idle pill
+                Rectangle {
+                    id: quitBtn
+                    anchors.right: parent.right
+                    anchors.rightMargin: 5
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 24
+                    height: 24
+                    radius: 12
+                    antialiasing: true
+                    color: quitArea.pressed ? "#3A3A3C" : quitArea.containsMouse ? "#1C1C1E" : "transparent"
+                    Behavior on color { ColorAnimation { duration: 90 } }
+
+                    Canvas {
+                        id: quitIcon
+                        anchors.centerIn: parent
+                        width: 13
+                        height: 13
+                        property bool hovered: quitArea.containsMouse
+                        onHoveredChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            ctx.strokeStyle = hovered ? "#FF453A" : "#8E8E93"
+                            ctx.lineWidth = 1.4
+                            ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.arc(6.5, 7.0, 4.2, -0.85, Math.PI + 0.85)
+                            ctx.moveTo(6.5, 1.8)
+                            ctx.lineTo(6.5, 5.8)
+                            ctx.stroke()
+                        }
+                    }
+
+                    MouseArea {
+                        id: quitArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.send({cmd: "quit"})
+                        QQC.ToolTip.text: "Quit Skydive"
+                        QQC.ToolTip.visible: containsMouse && root.visualMode === "idle"
+                        QQC.ToolTip.delay: 450
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════════
+            // 2. LISTENING PILL (248 x 42) — REAL 9-BAND SILVER WAVEFORM
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "listening"
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 248
+                height: 42
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.send({cmd: "toggle_ptt"})
+                }
+
+                // Apple 5px orange microphone capture dot
+                Rectangle {
+                    id: micDot
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 5
+                    height: 5
+                    radius: 2.5
+                    color: "#FF9F0A"
+                }
+
+                // 9-bar silver FFT waveform (3px wide, 3px gaps = 51px total)
+                Row {
+                    id: waveform
+                    anchors.left: micDot.right
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 22
+                    spacing: 3
+
+                    Repeater {
+                        model: 9
+                        Rectangle {
+                            required property int index
+                            readonly property real amp: Math.min(1.0, 0.72 * root.bandEnergy(index) + 0.28 * root.audioLevel)
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 3
+                            height: 3 + 19 * root.waveEnvelope[index] * Math.pow(amp, 0.85)
+                            radius: 1.5
+                            color: "#E5E5EA"
+
+                            Behavior on height {
+                                NumberAnimation { duration: 36; easing.type: Easing.Linear }
+                            }
+                        }
+                    }
+                }
+
+                // One-line live transcript
+                Text {
+                    anchors.left: waveform.right
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.transcript || "Listening"
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 13
+                    font.weight: root.transcript ? Font.Medium : Font.Normal
+                    color: root.transcript ? "#F5F5F7" : "#A1A1A6"
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════════
+            // 3. THINKING PILL (232 x 44)
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "thinking"
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 232
+                height: 44
+
+                Item {
+                    id: thinkSpinner
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 14
+                    height: 14
+                    RotationAnimator on rotation {
+                        from: 0
+                        to: 360
+                        duration: 900
+                        loops: Animation.Infinite
+                        running: root.visualMode === "thinking"
+                    }
+                    Canvas {
+                        anchors.fill: parent
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            ctx.strokeStyle = "#A1A1A6"
+                            ctx.lineWidth = 1.6
+                            ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.arc(7, 7, 5.2, -Math.PI * 0.4, Math.PI * 0.85)
+                            ctx.stroke()
+                        }
+                    }
+                }
+
+                Text {
+                    anchors.left: thinkSpinner.right
+                    anchors.leftMargin: 10
+                    anchors.right: thinkStop.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.statusSummary || root.transcript || "Thinking"
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    color: "#F5F5F7"
+                }
+
+                Item {
+                    id: thinkStop
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 24
+                    height: 24
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 9
+                        height: 9
+                        radius: 2
+                        color: "#FF453A"
+                        opacity: thinkStopArea.pressed ? 0.6 : thinkStopArea.containsMouse ? 1.0 : 0.85
+                        Behavior on opacity { NumberAnimation { duration: 90; easing.type: Easing.OutQuad } }
+                    }
+                    MouseArea {
+                        id: thinkStopArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.send({cmd: "stop"})
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════════
+            // 4. RUNNING COMMAND / TASK PILL (312 x 54)
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "running"
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 312
+                height: 54
+
+                // Top row: glyph + command/action + stop
+                Item {
+                    anchors.top: parent.top
+                    anchors.topMargin: 10
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 22
+
+                    Text {
+                        id: cmdGlyph
+                        visible: root.isCommand
+                        anchors.left: parent.left
+                        anchors.leftMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: ">_"
+                        font.family: "Adwaita Mono"
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: "#A1A1A6"
+                    }
+
+                    Item {
+                        id: actSpinner
+                        visible: !root.isCommand
+                        anchors.left: parent.left
+                        anchors.leftMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 14
+                        height: 14
+                        RotationAnimator on rotation {
+                            from: 0
+                            to: 360
+                            duration: 900
+                            loops: Animation.Infinite
+                            running: root.visualMode === "running" && !root.isCommand
+                        }
+                        Canvas {
+                            anchors.fill: parent
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.clearRect(0, 0, width, height)
+                                ctx.strokeStyle = "#A1A1A6"
+                                ctx.lineWidth = 1.6
+                                ctx.lineCap = "round"
+                                ctx.beginPath()
+                                ctx.arc(7, 7, 5.2, -Math.PI * 0.4, Math.PI * 0.85)
+                                ctx.stroke()
+                            }
+                        }
+                    }
+
+                    Text {
+                        anchors.left: root.isCommand ? cmdGlyph.right : actSpinner.right
+                        anchors.leftMargin: 10
+                        anchors.right: runStop.left
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.activeCommand || root.statusSummary || "Running"
+                        maximumLineCount: 1
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.family: root.isCommand ? "Adwaita Mono" : "Adwaita Sans"
+                        font.pixelSize: root.isCommand ? 12 : 14
+                        font.weight: root.isCommand ? Font.Normal : Font.Medium
+                        color: "#F5F5F7"
+                    }
+
+                    Item {
+                        id: runStop
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 24
+                        height: 24
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 9
+                            height: 9
+                            radius: 2
+                            color: "#FF453A"
+                            opacity: runStopArea.pressed ? 0.6 : runStopArea.containsMouse ? 1.0 : 0.85
+                            Behavior on opacity { NumberAnimation { duration: 90; easing.type: Easing.OutQuad } }
+                        }
+                        MouseArea {
+                            id: runStopArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.send({cmd: "stop"})
+                        }
+                    }
+                }
+
+                // Thin 2px monochrome Apple progress track
+                Rectangle {
+                    id: progressTrack
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    anchors.bottomMargin: 12
+                    height: 2
+                    radius: 1
+                    color: "#29292B"
+                    clip: true
+
+                    // Determinate fill when known
+                    Rectangle {
+                        visible: root.progress >= 0
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: parent.width * Math.max(0.04, Math.min(1.0, root.progress))
+                        radius: 1
+                        color: "#F2F2F7"
+                        Behavior on width {
+                            NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                        }
+                    }
+
+                    // Indeterminate 28% silver sweep every 1,150ms
+                    Rectangle {
+                        id: sweepBar
+                        visible: root.progress < 0
+                        y: 0
+                        height: parent.height
+                        width: parent.width * 0.28
+                        radius: 1
+                        color: "#F2F2F7"
+
+                        SequentialAnimation on x {
+                            running: root.visualMode === "running" && root.progress < 0
+                            loops: Animation.Infinite
+                            NumberAnimation {
+                                from: -sweepBar.width
+                                to: progressTrack.width
+                                duration: 1150
+                                easing.type: Easing.InOutCubic
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════════
+            // 5. BRIEF SUCCESS PILL (156 x 36)
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "brief"
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 156
+                height: 36
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 7
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "✓"
+                        font.family: "Adwaita Sans"
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        color: "#F5F5F7"
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, 112)
+                        text: root.reply
+                        maximumLineCount: 1
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.family: "Adwaita Sans"
                         font.pixelSize: 13
                         font.weight: Font.Medium
-                        color: "#e8edf7"
+                        color: "#F5F5F7"
                     }
                 }
             }
 
-            Control {
-                visible: !root.expanded
-                anchors.right: parent.right
-                anchors.rightMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
-                label: "Quit Skydive"
-                onClicked: root.send("quit")
-                Canvas {
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    onPaint: {
-                        const ctx = getContext("2d")
-                        ctx.strokeStyle = "#b7c2d4"
-                        ctx.lineWidth = 1.5
-                        ctx.lineCap = "round"
-                        ctx.beginPath()
-                        ctx.arc(8, 8.5, 5.5, -0.85, Math.PI + 0.85)
-                        ctx.moveTo(8, 2)
-                        ctx.lineTo(8, 7)
-                        ctx.stroke()
-                    }
-                }
-            }
-
-            // Keep wrapping and control positions independent of the animated width.
-            Item {
+            // ═══════════════════════════════════════════════════════════════
+            // 6. EXPANDED ANSWER / ERROR CARD (392 x 96..280)
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "answer"
+                anchors.top: parent.top
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: parent.bottom
-                width: 460
-                height: parent.height
-                opacity: root.expanded ? Math.max(0, (shell.width - 410) / 50) : 0
-                enabled: opacity > 0.9
+                width: 392
+                height: shell.height
 
                 Flickable {
-                    id: viewport
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: divider.top
-                    anchors.bottomMargin: 10
-                    width: 424
+                    id: answerViewport
+                    anchors.top: parent.top
+                    anchors.topMargin: 18
+                    anchors.left: parent.left
+                    anchors.leftMargin: 20
+                    width: 352
                     height: Math.min(200, contentHeight)
                     contentWidth: width
-                    contentHeight: answer.implicitHeight
+                    contentHeight: answerText.implicitHeight
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     flickableDirection: Flickable.VerticalFlick
                     QQC.ScrollIndicator.vertical: QQC.ScrollIndicator {}
+
                     Text {
-                        id: answer
-                        width: viewport.width - 10
-                        text: root.reply
+                        id: answerText
+                        width: answerViewport.width
+                        text: root.reply || (root.phase === "error" ? "Something went wrong." : "")
                         onTextChanged: {
-                            viewport.cancelFlick()
-                            viewport.contentY = 0
+                            answerViewport.cancelFlick()
+                            answerViewport.contentY = 0
                         }
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                        font.pixelSize: 14
+                        font.family: "Adwaita Sans"
+                        font.pixelSize: 15
                         lineHeightMode: Text.FixedHeight
-                        lineHeight: 20
-                        color: "#e8edf7"
+                        lineHeight: 21
+                        color: root.phase === "error" ? "#FF453A" : "#F5F5F7"
                     }
                 }
-                Rectangle {
-                    id: divider
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: bar.top
-                    visible: !!root.reply
-                    width: viewport.width
-                    height: 1
-                    color: "#14ffffff"
-                }
 
+                // Restrained single-row footer
                 Item {
-                    id: bar
+                    anchors.left: parent.left
+                    anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    width: parent.width
-                    height: 48
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 20
+                    anchors.bottomMargin: 14
+                    height: 24
 
-                    Row {
-                        id: indicator
-                        anchors.left: parent.left
-                        anchors.leftMargin: 18
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 24
-                        spacing: 3
-                        Repeater {
-                            model: root.listening ? 5 : 0
-                            Rectangle {
-                                required property int index
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 3
-                                property real breath: 0
-                                SequentialAnimation on breath {
-                                    loops: Animation.Infinite
-                                    NumberAnimation { to: 1; duration: 650 + index * 93; easing.type: Easing.InOutSine }
-                                    NumberAnimation { to: 0; duration: 650 + index * 93; easing.type: Easing.InOutSine }
-                                }
-                                height: 4 + 2 * breath + root.level * (0.72 + 0.28 * breath)
-                                    * (18 - 4 * Math.abs(index - 2))
-                                radius: 1.5
-                                color: "#dcfff3"
-                                Behavior on height {
-                                    NumberAnimation { duration: 65 + index * 9; easing.type: Easing.OutQuad }
-                                }
-                            }
-                        }
-                        Rectangle {
-                            visible: !root.listening
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 7
-                            height: 7
-                            radius: 4
-                            color: "#d7dfec"
-                        }
-                    }
                     Text {
-                        anchors.left: indicator.right
-                        anchors.leftMargin: 12
-                        anchors.right: controls.left
+                        anchors.left: parent.left
+                        anchors.right: footerActions.left
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.transcript || (root.listening ? "Listening…"
-                            : root.busy ? "" : root.phase === "error" ? "Error" : "Done")
+                        text: root.transcript
                         maximumLineCount: 1
-                        textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        font.pixelSize: 14
-                        font.weight: Font.Medium
-                        color: "#f1f5fc"
+                        textFormat: Text.PlainText
+                        font.family: "Adwaita Sans"
+                        font.pixelSize: 12
+                        color: "#A1A1A6"
                     }
+
                     Row {
-                        id: controls
+                        id: footerActions
                         anchors.right: parent.right
-                        anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
-                        Rectangle {
-                            visible: root.busy
+                        spacing: 14
+
+                        Text {
+                            visible: root.reply.length > 0
                             anchors.verticalCenter: parent.verticalCenter
-                            width: status.implicitWidth + 20
-                            height: 24
-                            radius: 12
-                            color: "#12ffffff"
-                            Text {
-                                id: status
-                                anchors.centerIn: parent
-                                text: root.phase === "acting" ? "Acting…" : "Thinking…"
-                                font.pixelSize: 12
-                                color: "#d7dfec"
-                                SequentialAnimation on opacity {
-                                    running: root.busy
-                                    loops: Animation.Infinite
-                                    NumberAnimation { from: 1; to: 0.58; duration: 950; easing.type: Easing.InOutSine }
-                                    NumberAnimation { to: 1; duration: 950; easing.type: Easing.InOutSine }
+                            text: root.justCopied ? "Copied" : "Copy"
+                            font.family: "Adwaita Sans"
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: copyArea.containsMouse || root.justCopied ? "#F5F5F7" : "#A1A1A6"
+                            Behavior on color { ColorAnimation { duration: 90 } }
+
+                            MouseArea {
+                                id: copyArea
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    Quickshell.clipboardText = root.reply
+                                    root.justCopied = true
+                                    copiedReset.restart()
                                 }
                             }
                         }
+
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            visible: root.finished && !!root.event.tier
-                            rightPadding: 6
-                            text: {
-                                const ms = Math.round(root.event.latency_ms || 0)
-                                const time = ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : ms + "ms"
-                                return time + " · " + (root.event.tier || "")
-                            }
-                            textFormat: Text.PlainText
+                            text: "Dismiss"
+                            font.family: "Adwaita Sans"
                             font.pixelSize: 12
-                            color: "#a4afc1"
-                        }
-                        Control {
-                            visible: !!root.reply
-                            label: "Copy reply"
-                            onClicked: Quickshell.clipboardText = root.reply
-                            Canvas {
-                                anchors.centerIn: parent
-                                width: 18
-                                height: 18
-                                onPaint: {
-                                    const ctx = getContext("2d")
-                                    ctx.strokeStyle = "#e8edf7"
-                                    ctx.lineWidth = 1.4
-                                    ctx.lineCap = "round"
-                                    ctx.beginPath()
-                                    ctx.roundedRect(6, 6, 9, 10, 2, 2)
-                                    ctx.moveTo(3, 12)
-                                    ctx.lineTo(3, 4)
-                                    ctx.quadraticCurveTo(3, 2, 5, 2)
-                                    ctx.lineTo(11, 2)
-                                    ctx.stroke()
-                                }
+                            font.weight: Font.Medium
+                            color: dismissArea.containsMouse ? "#F5F5F7" : "#A1A1A6"
+                            Behavior on color { ColorAnimation { duration: 90 } }
+
+                            MouseArea {
+                                id: dismissArea
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.dismiss()
                             }
                         }
-                        Control {
-                            label: "Toggle hands-free listening"
-                            onClicked: root.send("toggle_handsfree")
-                            Canvas {
-                                anchors.centerIn: parent
-                                width: 18
-                                height: 18
-                                onPaint: {
-                                    const ctx = getContext("2d")
-                                    ctx.strokeStyle = "#e8edf7"
-                                    ctx.lineWidth = 1.5
-                                    ctx.lineCap = "round"
-                                    ctx.beginPath()
-                                    ctx.roundedRect(6.5, 1.5, 5, 9, 2.5, 2.5)
-                                    ctx.moveTo(3.5, 8)
-                                    ctx.arc(9, 8, 5.5, Math.PI, 0, true)
-                                    ctx.moveTo(9, 13.5)
-                                    ctx.lineTo(9, 16.5)
-                                    ctx.stroke()
-                                }
-                            }
+                    }
+                }
+            }
+
+            // ═══════════════════════════════════════════════════════════════
+            // 7. DESTRUCTIVE COMMAND CONFIRMATION CARD (408 x 148..280)
+            // ═══════════════════════════════════════════════════════════════
+            IslandLayer {
+                active: root.visualMode === "confirm"
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 408
+                height: shell.height
+
+                Text {
+                    id: confirmQuestion
+                    anchors.top: parent.top
+                    anchors.topMargin: 18
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 20
+                    text: "Run this command?"
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    color: "#F5F5F7"
+                }
+
+                Flickable {
+                    anchors.top: confirmQuestion.bottom
+                    anchors.topMargin: 8
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: confirmButtons.top
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 20
+                    anchors.bottomMargin: 12
+                    contentWidth: width
+                    contentHeight: confirmCmdText.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    // Complete, never-truncated command in plain text monospace
+                    Text {
+                        id: confirmCmdText
+                        width: parent.width
+                        text: root.activeCommand
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        font.family: "Adwaita Mono"
+                        font.pixelSize: 13
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: 18
+                        color: "#A1A1A6"
+                    }
+                }
+
+                Row {
+                    id: confirmButtons
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 20
+                    anchors.bottomMargin: 16
+                    spacing: 10
+
+                    // Safe default: Cancel
+                    Rectangle {
+                        width: (parent.width - 10) / 2
+                        height: 36
+                        radius: 18
+                        color: cancelBtnArea.pressed ? "#3A3A3C" : cancelBtnArea.containsMouse ? "#2C2C2E" : "#1C1C1E"
+                        Behavior on color { ColorAnimation { duration: 90 } }
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Cancel"
+                            font.family: "Adwaita Sans"
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
+                            color: "#F5F5F7"
                         }
-                        Control {
-                            label: "Stop"
-                            onClicked: root.send("stop")
-                            visible: root.busy
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 9
-                                height: 9
-                                radius: 2
-                                color: "#e8edf7"
-                            }
+                        MouseArea {
+                            id: cancelBtnArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.send({cmd: "reject", confirm_id: root.confirmId})
                         }
-                        Control {
-                            visible: root.finished
-                            label: "Dismiss reply"
-                            onClicked: root.dismiss()
-                            Text {
-                                anchors.centerIn: parent
-                                text: "×"
-                                font.pixelSize: 18
-                                color: "#c8d2e6"
-                            }
+                    }
+
+                    // Destructive action: Run (restrained red text)
+                    Rectangle {
+                        width: (parent.width - 10) / 2
+                        height: 36
+                        radius: 18
+                        color: runBtnArea.pressed ? "#3A3A3C" : runBtnArea.containsMouse ? "#2C2C2E" : "#1C1C1E"
+                        Behavior on color { ColorAnimation { duration: 90 } }
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Run"
+                            font.family: "Adwaita Sans"
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            color: "#FF453A"
+                        }
+                        MouseArea {
+                            id: runBtnArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.send({cmd: "confirm", confirm_id: root.confirmId})
                         }
                     }
                 }

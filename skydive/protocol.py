@@ -116,6 +116,29 @@ class HudEvent:
     latency_ms: float = 0.0
     level: float = 0.0  # 0.0..1.0 mic RMS level while listening
     handsfree: bool = False
+    bands: tuple[float, ...] = ()  # 9-band FFT voice spectrum (0.0..1.0)
+    progress: float = -1.0  # -1.0 indeterminate, 0.0..1.0 determinate progress
+    step: int = 0
+    max_steps: int = 0
+    command: str = ""
+    kind: str = ""  # "", "command", "action", "vision", "thinking", "confirm"
+    type: str = "state"
+    revision: int = 0
+    capture_id: int = 0
+    confirm_id: str = ""
+
+    def to_json_line(self) -> str:
+        import json
+
+        return json.dumps(asdict(self), separators=(",", ":")) + "\n"
+
+
+@dataclass(frozen=True, slots=True)
+class HudAudioEvent:
+    capture_id: int = 0
+    level: float = 0.0
+    bands: tuple[float, ...] = ()
+    type: str = "audio"
 
     def to_json_line(self) -> str:
         import json

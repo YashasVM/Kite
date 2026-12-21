@@ -98,6 +98,127 @@ def test_hud(tmp_path):
     asyncio.run(asyncio.wait_for(run(), 3))
 
 
+def test_hud_command_pill_and_confirm_callbacks(tmp_path):
+    async def run():
+        confirmed = asyncio.Event()
+        rejected = asyncio.Event()
+        path = tmp_path / "hud2.sock"
+        server = HudServer(
+            on_confirm=confirmed.set,
+            on_reject=rejected.set,
+            path=path,
+        )
+        await server.start()
+        try:
+            reader, writer = await asyncio.open_unix_connection(path)
+            _ = await reader.readline()  # initial idle
+            cmd_ev = HudEvent(
+                "acting",
+                transcript="check git status",
+                summary="Running command",
+                tier="terra",
+                progress=-1.0,
+                step=1,
+                max_steps=6,
+                command="git status",
+                kind="command",
+            )
+            await server.broadcast(cmd_ev)
+            line = json.loads((await reader.readline()).decode())
+            assert line["kind"] == "command"
+            assert line["command"] == "git status"
+            assert line["progress"] == -1.0
+            assert line["step"] == 1 and line["max_steps"] == 6
+
+            writer.write(b'{"cmd":"confirm","confirm_id":"abc123"}\n{"cmd":"reject","confirm_id":"abc123"}\n')
+            await writer.drain()
+            await confirmed.wait()
+            await rejected.wait()
+            writer.close()
+        finally:
+            await server.stop()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_daemon_audio_never_clobbers_state_and_ptt_bypasses_wake_word(monkeypatch):
+    from skydive.daemon import SkydiveDaemon
+    from skydive.protocol import HudAudioEvent
+
+    async def run():
+        daemon = SkydiveDaemon(enable_mic=False, enable_brain=False)
+        daemon._handsfree = True
+        daemon._last_interaction_at = -100.0
+        sent_states, sent_audio = [], []
+        daemon.hud.broadcast = AsyncMock(side_effect=sent_states.append)
+        daemon.hud.broadcast_audio = AsyncMock(side_effect=sent_audio.append)
+        executed = []
+
+        async def fake_handle(text, **kwargs):
+            executed.append(text)
+            return ExecutionResult(True, "ok", "local", 1.0, text)
+
+        daemon.handle_command = fake_handle
+
+        # 1. Audio frames while acting must never overwrite HUD state or forward audio.
+        await daemon._on_hud_event(HudEvent("acting", "run git status", "Running command", kind="command"))
+        await daemon._on_hud_audio(HudAudioEvent(capture_id=1, level=0.7, bands=(0.5,) * 9))
+        assert daemon._hud_state == "acting"
+        assert sent_states[-1].state == "acting"
+        assert not sent_audio
+
+        # 2. Direct hands-free mode executes spoken commands without requiring a wake word.
+        await daemon._on_voice_transcript("play music", 40.0, origin="vad")
+        assert executed == ["play music"]
+
+        # 3. When wake-word gating is enabled, ambient VAD without wake word is ignored,
+        #    while intentional PTT still bypasses wake-word gating.
+        daemon._require_wake_word = True
+        daemon._last_interaction_at = -100.0
+        await daemon._on_voice_transcript("open notes", 40.0, origin="vad")
+        assert executed == ["play music"]
+        await daemon._on_voice_transcript("open notes", 40.0, origin="ptt")
+        assert executed == ["play music", "open notes"]
+
+        # 4. Background speech while op_lock is held must not cancel active work.
+        daemon.brain.interrupt = AsyncMock()
+        async with daemon._op_lock:
+            await daemon._on_voice_transcript("random background chatter", 30.0, origin="vad")
+        daemon.brain.interrupt.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_daemon_atomic_confirmation_and_preservation():
+    from skydive.daemon import SkydiveDaemon
+
+    async def run():
+        daemon = SkydiveDaemon(enable_mic=False, enable_brain=False)
+        daemon.hud.broadcast = AsyncMock()
+        ran = []
+        daemon._run_shell = AsyncMock(side_effect=lambda cmd: ran.append(cmd) or "done")
+
+        daemon._pending_confirm = {
+            "id": "tok-1",
+            "action": ["sh", "rm -rf /tmp/demo"],
+            "description": "rm -rf /tmp/demo",
+            "expires_at": time.monotonic() + 30.0,
+        }
+        # Stale confirm_id is ignored
+        await daemon._resolve_pending_confirm("wrong-id", True)
+        assert ran == [] and daemon._pending_confirm is not None
+
+        # Double-confirm executes at most once
+        await asyncio.gather(
+            daemon._resolve_pending_confirm("tok-1", True),
+            daemon._resolve_pending_confirm("tok-1", True),
+        )
+        assert ran == ["rm -rf /tmp/demo"]
+        assert daemon._pending_confirm is None
+
+    asyncio.run(run())
+
+
 def test_vision_then_interrupt():
     class Brain(CodexBrain):
         async def _warm(self):
