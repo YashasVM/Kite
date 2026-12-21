@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/YashasVM/Skydive/releases/latest"><img src="https://img.shields.io/github/v/release/YashasVM/Skydive?style=flat-square&color=ef5a00&labelColor=131315" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Hyprland-Wayland%20Native-46c97d?style=flat-square&labelColor=131315" alt="Hyprland Wayland Native" />
-  <img src="https://img.shields.io/badge/Audio-100%25%20On--Device-58c4dc?style=flat-square&labelColor=131315" alt="100% On-Device Audio" />
-  <img src="https://img.shields.io/badge/Tests-202%20Passing-46c97d?style=flat-square&labelColor=131315" alt="202 Tests Passing" />
+  <a href="https://github.com/YashasVM/Skydive/releases/latest"><img src="https://img.shields.io/github/v/release/YashasVM/Skydive?style=flat-square&color=38bdf8&labelColor=0d1320" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Hyprland-Wayland%20Native-34d399?style=flat-square&labelColor=0d1320" alt="Hyprland Wayland Native" />
+  <img src="https://img.shields.io/badge/Audio-100%25%20On--Device-bae6fd?style=flat-square&labelColor=0d1320" alt="100% On-Device Audio" />
+  <img src="https://img.shields.io/badge/Tests-202%20Passing-34d399?style=flat-square&labelColor=0d1320" alt="202 Tests Passing" />
 </p>
 
 <h1 align="center">Skydive</h1>
@@ -41,6 +41,19 @@
 
 - **Warm Agentic Brain (`gpt-6.1-terra` / `gpt-6.3-astra`)**
   - Warm `codex app-server` pool with automatic multi-account round-robin and cooldown failover, rolling conversational memory, mid-task voice steering, and structured JSONL session traces.
+
+---
+
+## How It Works
+
+<p align="center">
+  <img src="assets/skydive-how-it-works.png" alt="How Skydive Works — From your voice to action in 4 simple steps" width="100%" />
+</p>
+
+1. **You Speak:** Click the top pill once to turn listening on, say what you want naturally (*"Open Chrome here"*, *"Mute YouTube"*), and pause.
+2. **Heard Locally:** Your PC transcribes your voice 100% on-device while the Dynamic Island waveform responds live — zero audio leaves your machine.
+3. **Fast Lane or Smart Lane:** Simple commands (workspaces, apps, volume, brightness) run directly on Hyprland in **~3 ms**. Multi-step visual tasks look at your screen, chain actions together, and ask before running risky shell commands.
+4. **Done & Ready:** The pill shows progress while working, fades quietly when finished, and stays ready until you click it off.
 
 ---
 
@@ -188,6 +201,7 @@ Ready-to-use visual brand assets live in [`assets/`](assets/):
 | [`assets/skydive-mark.svg`](assets/skydive-mark.svg) / [`.png`](assets/skydive-mark.png) | `512 × 512` | App icon, avatar, favicon |
 | [`assets/skydive-logo-dark.svg`](assets/skydive-logo-dark.svg) | `960 × 220` | Dark horizontal wordmark lockup |
 | [`assets/skydive-hero.png`](assets/skydive-hero.png) | `1280 × 640` | GitHub hero banner & release header |
+| [`assets/skydive-how-it-works.png`](assets/skydive-how-it-works.png) | `1280 × 560` | Plain-English 4-step user flowchart |
 | [`assets/skydive-social-card.png`](assets/skydive-social-card.png) | `1200 × 630` | X / Twitter, LinkedIn, GitHub Social Preview |
 
-**Brand Palette:** Obsidian `#0B0B0C` · Surface `#131315` · Kinetic Orange `#EF5A00` / `#FF8A3D` · Ivory `#F2F1EC` · Live Green `#46C97D` · **Typography:** `Geist Pixel` + `Geist` + `Geist Mono`.
+**Brand Palette:** Stratosphere Obsidian `#05070B` · Deep Slate `#0D1320` · Glacial Sky `#38BDF8` / `#BAE6FD` · Frost White `#F8FAFC` · Live Emerald `#34D399` · **Typography:** `Geist` + `Geist Mono`.

@@ -1,47 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
-    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#18181b"/>
-      <stop offset="100%" stop-color="#0b0b0c"/>
+    <linearGradient id="bgGrad" x1="64" y1="24" x2="448" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#05070b"/>
     </linearGradient>
-    <radialGradient id="topGlow" cx="50%" cy="8%" r="72%">
-      <stop offset="0%" stop-color="#ff8a3d" stop-opacity="0.32"/>
-      <stop offset="45%" stop-color="#ef5a00" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#0b0b0c" stop-opacity="0"/>
+    <radialGradient id="skyGlow" cx="50%" cy="6%" r="72%">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#0ea5e9" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#05070b" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="wingGrad" x1="128" y1="136" x2="384" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ff8a3d"/>
-      <stop offset="52%" stop-color="#ef5a00"/>
-      <stop offset="100%" stop-color="#c9382a"/>
+    <linearGradient id="wingGrad" x1="128" y1="140" x2="384" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bae6fd"/>
+      <stop offset="45%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
     </linearGradient>
-    <linearGradient id="coreGrad" x1="256" y1="172" x2="256" y2="388" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f2f1ec"/>
-      <stop offset="100%" stop-color="#d6d3cc"/>
+    <linearGradient id="coreGrad" x1="256" y1="180" x2="256" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
     </linearGradient>
     <linearGradient id="rimGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f2f1ec" stop-opacity="0.24"/>
-      <stop offset="50%" stop-color="#ef5a00" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#f2f1ec" stop-opacity="0.08"/>
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.10"/>
     </linearGradient>
   </defs>
 
-  <!-- Squircle obsidian container -->
+  <!-- Midnight stratosphere squircle -->
   <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bgGrad)"/>
-  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#topGlow)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#skyGlow)"/>
   <rect x="20" y="20" width="472" height="472" rx="112" stroke="url(#rimGrad)" stroke-width="3"/>
 
-  <!-- Subtle acoustic / altitude arc above the delta -->
-  <path d="M 172 138 C 218 106, 294 106, 340 138" stroke="#f2f1ec" stroke-opacity="0.28" stroke-width="10" stroke-linecap="round"/>
-  <path d="M 204 166 C 234 146, 278 146, 308 166" stroke="#ff8a3d" stroke-opacity="0.65" stroke-width="9" stroke-linecap="round"/>
+  <!-- High-altitude acoustic arcs -->
+  <path d="M 172 138 C 218 106, 294 106, 340 138" stroke="#e2e8f0" stroke-opacity="0.26" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 204 166 C 234 146, 278 146, 308 166" stroke="#7dd3fc" stroke-opacity="0.72" stroke-width="9" stroke-linecap="round"/>
 
-  <!-- Outer aerodynamic skydive delta wings (kinetic orange) -->
+  <!-- Aerodynamic delta wings (glacial sky blue) -->
   <path d="M 118 202 L 256 392 L 394 202 L 332 202 L 256 308 L 180 202 Z" fill="url(#wingGrad)"/>
 
-  <!-- Inner precision dive vector / cursor lance (crisp ivory) -->
+  <!-- Inner precision dive lance (pure frost white) -->
   <path d="M 212 198 L 256 278 L 300 198 L 256 220 Z" fill="url(#coreGrad)"/>
 
-  <!-- Minimal 3-bar voice telemetry pulse at base -->
-  <rect x="234" y="418" width="8" height="14" rx="4" fill="#f2f1ec" fill-opacity="0.45"/>
-  <rect x="252" y="410" width="8" height="22" rx="4" fill="#ff8a3d"/>
-  <rect x="270" y="418" width="8" height="14" rx="4" fill="#f2f1ec" fill-opacity="0.45"/>
+  <!-- Minimal 3-bar voice pulse -->
+  <rect x="234" y="418" width="8" height="14" rx="4" fill="#cbd5e1" fill-opacity="0.45"/>
+  <rect x="252" y="410" width="8" height="22" rx="4" fill="#38bdf8"/>
+  <rect x="270" y="418" width="8" height="14" rx="4" fill="#cbd5e1" fill-opacity="0.45"/>
 </svg>
