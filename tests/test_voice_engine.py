@@ -249,3 +249,26 @@ def test_waveform_click_commits_handsfree_audio():
             await engine.stop()
 
     asyncio.run(run())
+
+
+def test_waveform_only_short_command_keeps_a_brief_pause():
+    async def run():
+        engine = await setup_engine(on_audio=lambda frame: None, short_pause_frames=14)
+        try:
+            engine.set_handsfree(True)
+            engine.feed_audio(np.ones(10 * FRAME))
+            engine._last_partial -= 1
+            engine.feed_audio(np.ones(FRAME))
+            assert engine._partial_future is None
+            engine.feed_audio(np.zeros(13 * FRAME))
+            assert engine.listening
+            engine.feed_audio(np.ones(6 * FRAME))
+            engine.feed_audio(np.zeros(14 * FRAME))
+            assert not engine.listening
+            await drain(engine)
+            engine.on_transcript.assert_awaited_once()
+            assert engine.asr.calls[-1].size == (11 + 13 + 6 + 3) * FRAME
+        finally:
+            await engine.stop()
+
+    asyncio.run(run())

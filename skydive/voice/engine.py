@@ -87,7 +87,8 @@ class VoiceEngine:
 
     def __init__(self, on_transcript, on_hud=None, on_level=None, *,
                  start_mic=True, asr=None, vad=None, on_barge_in=None,
-                 on_audio=None, on_partial=None):
+                 on_audio=None, on_partial=None, short_pause_frames=20):
+        self.short_pause_frames = short_pause_frames
         self.on_barge_in = on_barge_in
         self._tts_active = False
         self.on_transcript = on_transcript
@@ -466,7 +467,7 @@ class VoiceEngine:
             if self._speech * FRAME >= 1.2 * RATE:
                 hangover = 30  # 960 ms for deliberate multi-clause speech
             else:
-                hangover = 9 if self._speech < 5 else 20  # 288 ms burst, 640 ms normal speech
+                hangover = 9 if self._speech < 5 else self.short_pause_frames
             if self._quiet >= hangover:
                 self._commit()
 
@@ -512,7 +513,9 @@ class VoiceEngine:
                             ),
                         )
                 if (
-                    self._length >= int(0.30 * RATE)
+                    # With a dedicated audio stream, only decode partials for subscribers.
+                    (self.on_partial is not None or self.on_audio is None)
+                    and self._length >= int(0.30 * RATE)
                     and now - self._last_partial >= 0.42
                     and self._quiet == 0
                     and self._partial_future is None

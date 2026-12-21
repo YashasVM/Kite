@@ -114,7 +114,7 @@ class SkydiveDaemon:
             on_transcript=self._on_voice_transcript,
             on_hud=self._on_hud_event,
             on_audio=self._on_hud_audio,
-            on_partial=self._on_voice_partial,
+            short_pause_frames=14,  # 448 ms for short commands, 960 ms for longer speech
             start_mic=enable_mic,
         )
 
@@ -233,13 +233,6 @@ class SkydiveDaemon:
     async def _on_hud_audio(self, audio: HudAudioEvent) -> None:
         if self._hud_state == "listening" and audio.capture_id == self._hud_capture_id:
             await self.hud.broadcast_audio(audio)
-
-    async def _on_voice_partial(self, payload: tuple[str, int]) -> None:
-        text, capture_id = payload
-        if self._hud_state == "listening" and capture_id == self._hud_capture_id:
-            await self._on_hud_event(
-                HudEvent("listening", transcript=text, capture_id=capture_id)
-            )
 
     async def _on_hud_toggle_ptt(self) -> None:
         self.voice.toggle_once()
