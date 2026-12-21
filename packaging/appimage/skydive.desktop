@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Skydive
+Comment=Voice assistant for Hyprland
+Exec=Skydive
+Icon=skydive
+Type=Application
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=Voice;Assistant;Speech;
+StartupNotify=false

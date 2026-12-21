@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -eu
+if [[ ${1:-} == --install ]]; then
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    mkdir -p "$HOME/Applications" "$data/applications"
+    target="$HOME/Applications/Skydive.AppImage"
+    if [[ ! "$APPIMAGE" -ef "$target" ]]; then
+        temp=$(mktemp "$HOME/Applications/.skydive.XXXXXXXX")
+        trap 'rm -f "$temp"' EXIT
+        install -m755 "$APPIMAGE" "$temp"
+        mv -f "$temp" "$target"
+    fi
+    install -Dm644 "$APPDIR/skydive.png" "$data/icons/hicolor/512x512/apps/skydive.png"
+    while IFS= read -r line; do
+        if [[ "$line" == Exec=* ]]; then
+            printf 'Exec="%s"\n' "$target"
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$APPDIR/skydive.desktop" > "$data/applications/skydive.desktop"
+    exit 0
+fi
+
+cd "$HOME"
+run="${XDG_RUNTIME_DIR:?}/skydive"
+mkdir -p "$run"
+exec 9>"$run/appimage.lock"
+flock -w 2 9 || exit 0
+py="$APPDIR/usr/bin/python3.13"
+qml="$APPDIR/usr/lib/python3.13/site-packages/skydive/hud/Hud.qml"
+if ! command -v quickshell >/dev/null; then
+    notify-send Skydive "Install Quickshell to launch the voice HUD."
+    exit 1
+fi
+if [[ -S "$run/ctl.sock" ]] && "$py" -I -c 'import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$run/ctl.sock" 2>/dev/null; then
+    exit 0
+fi
+"$py" -I -B -m skydive.daemon 9>&- >"$run/daemon.log" 2>&1 &
+daemon=$!
+cleanup() {
+    trap - EXIT INT TERM
+    if [[ -n ${hud:-} ]]; then
+        kill "$hud" 2>/dev/null || true
+        rm -f "$run/hud.pid"
+    fi
+    kill "$daemon" 2>/dev/null || true
+    wait || true
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+for ((i=0;i<300;i++)); do
+    [[ -S "$run/hud.sock" && -S "$run/ctl.sock" ]] && break
+    kill -0 "$daemon" 2>/dev/null || break
+    sleep 0.05
+done
+if [[ ! -S "$run/ctl.sock" ]]; then
+    notify-send Skydive "Startup failed. See $run/daemon.log"
+    exit 1
+fi
+quickshell -p "$qml" 9>&- >"$run/hud.log" 2>&1 &
+hud=$!
+echo "$hud" >"$run/hud.pid"
+wait -n "$daemon" "$hud" || true

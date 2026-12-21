@@ -86,6 +86,26 @@ flowchart LR
 
 ## Installation
 
+### AppImage on x86-64 Linux
+
+The AppImage bundles Python, Silero VAD and English Zipformer. It uses the host's
+Hyprland session, Quickshell, PortAudio, FUSE and desktop tools listed above.
+To build from a Git checkout, install `uv`, `curl` and the official
+[appimagetool AppImage](https://github.com/AppImage/appimagetool/releases)
+as an executable named `appimagetool` on your PATH, then run:
+
+```bash
+./scripts/build-appimage.sh
+./dist/Skydive.AppImage --install
+```
+
+For a downloaded build, run `chmod +x Skydive.AppImage` followed by
+`./Skydive.AppImage --install`. This copies it to `~/Applications` and registers
+the icon and launcher for your account. Search for **Skydive** to launch or
+reopen it. Middle-click the logo to quit. Running the AppImage directly also works.
+
+### Python installation
+
 ```bash
 git clone https://github.com/YashasVM/Skydive.git
 cd Skydive

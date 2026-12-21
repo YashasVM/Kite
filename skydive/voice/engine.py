@@ -44,8 +44,14 @@ def _options(threads):
     return opts
 
 
+_MODELS = Path(__file__).with_name("models")
+_VAD = _MODELS / "vad-v2.onnx"
+if not _VAD.is_file():
+    _VAD = Path.home() / ".local/share/superwhisper/models/vad-v2.onnx"
+
+
 class SileroVad:
-    def __init__(self, path=Path.home() / ".local/share/superwhisper/models/vad-v2.onnx"):
+    def __init__(self, path=_VAD):
         self.session = ort.InferenceSession(str(path), _options(1), providers=["CPUExecutionProvider"])
         self.sr = np.array(RATE, dtype=np.int64)
         self.reset()
@@ -83,7 +89,9 @@ class ParakeetAsr:
         return text.strip(), (perf_counter() - start) * 1000
 
 
-ZIPFORMER_DIR = Path.home() / ".local/share/skydive/models/zipformer-en-2023-06-26"
+ZIPFORMER_DIR = _MODELS / "zipformer-en-2023-06-26"
+if not ZIPFORMER_DIR.is_dir():
+    ZIPFORMER_DIR = Path.home() / ".local/share/skydive/models/zipformer-en-2023-06-26"
 
 
 _ZIPFORMER_FILES = {

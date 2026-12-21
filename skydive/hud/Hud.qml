@@ -161,58 +161,15 @@ ShellRoot {
         }
     }
 
-    // Overlap the mark and waveform so reversing a transition never blanks both.
-    component VoiceLayer: Item {
+    // Reverse in place when the next event arrives during a transition.
+    component IslandLayer: Item {
         required property bool active
         enabled: active
         opacity: active ? 1 : 0
         visible: opacity > 0
+        scale: 0.9 + 0.1 * opacity
         Behavior on opacity {
-            NumberAnimation { duration: 180; easing.type: Easing.InOutCubic }
-        }
-    }
-
-    component IslandLayer: Item {
-        id: layer
-        required property bool active
-        property real targetOpacity: active ? 1.0 : 0.0
-        opacity: 0
-        visible: opacity > 0.01
-        enabled: active
-
-        SequentialAnimation {
-            id: showAnim
-            PauseAnimation { duration: 85 }
-            NumberAnimation {
-                target: layer
-                property: "opacity"
-                to: 1.0
-                duration: 135
-                easing.type: Easing.OutCubic
-            }
-        }
-
-        NumberAnimation {
-            id: hideAnim
-            target: layer
-            property: "opacity"
-            to: 0.0
-            duration: 70
-            easing.type: Easing.OutQuad
-        }
-
-        onActiveChanged: {
-            if (active) {
-                hideAnim.stop()
-                showAnim.restart()
-            } else {
-                showAnim.stop()
-                hideAnim.restart()
-            }
-        }
-
-        Component.onCompleted: {
-            if (active) opacity = 1.0
+            NumberAnimation { duration: 360; easing.type: Easing.InOutSine }
         }
     }
 
@@ -237,14 +194,8 @@ ShellRoot {
             anchors.top: parent.top
             anchors.horizontalCenter: parent.horizontalCenter
 
-            readonly property int morphDuration: {
-                if (root.visualMode === "idle") return 240
-                if (root.visualMode === "listening") return 260
-                if (root.visualMode === "thinking" || root.visualMode === "running") return 220
-                return 320
-            }
-
-            readonly property int morphEasing: root.visualMode === "idle" ? Easing.InOutCubic : Easing.OutQuart
+            readonly property int morphDuration: 440
+            readonly property int morphEasing: Easing.InOutCubic
 
             width: {
                 if (root.visualMode === "idle") return 54
@@ -272,8 +223,8 @@ ShellRoot {
             readonly property bool idle: root.visualMode === "idle"
             color: idle ? "transparent" : root.listening ? "#9920394a" : "#000000"
             border.color: idle ? "transparent" : root.listening ? "#6677efff" : "#1CFFFFFF"
-            Behavior on color { ColorAnimation { duration: 210 } }
-            Behavior on border.color { ColorAnimation { duration: 210 } }
+            Behavior on color { ColorAnimation { duration: 380; easing.type: Easing.InOutSine } }
+            Behavior on border.color { ColorAnimation { duration: 380; easing.type: Easing.InOutSine } }
             border.width: 1
             antialiasing: true
             smooth: true
@@ -298,13 +249,13 @@ ShellRoot {
             }
 
             // The floating mark morphs into the waveform during capture.
-            VoiceLayer {
+            IslandLayer {
                 id: logoLayer
                 active: shell.idle
                 anchors.centerIn: parent
                 width: 54
                 height: 54
-                scale: 0.78 + opacity * 0.22
+                scale: 0.48 + opacity * 0.52
 
                 Canvas {
                     id: mark
@@ -312,8 +263,11 @@ ShellRoot {
                     width: 36
                     height: 36
                     property real power: root.handsfree ? 1 : 0
+                    // A small dip and lift keeps the toggle visible even on bright desktops.
+                    scale: 0.90 + 0.10 * power - 0.15 * Math.sin(Math.PI * power)
+                    transform: Translate { y: 4 * Math.sin(Math.PI * mark.power) }
                     Behavior on power {
-                        NumberAnimation { duration: 300; easing.type: Easing.InOutCubic }
+                        NumberAnimation { duration: 480; easing.type: Easing.InOutSine }
                     }
                     onPowerChanged: requestPaint()
                     layer.enabled: true
@@ -377,11 +331,11 @@ ShellRoot {
                 }
             }
 
-            VoiceLayer {
+            IslandLayer {
                 id: waveLayer
                 active: root.listening
                 anchors.fill: parent
-                scale: 0.8 + opacity * 0.2
+                scale: 0.45 + opacity * 0.55
 
                 MouseArea {
                     anchors.fill: parent
@@ -392,7 +346,7 @@ ShellRoot {
                 Row {
                     anchors.centerIn: parent
                     height: 24
-                    spacing: 5
+                    spacing: 1 + 4 * waveLayer.opacity
                     Repeater {
                         model: 9
                         Rectangle {
@@ -403,6 +357,8 @@ ShellRoot {
                             height: 3 + 20 * amp
                             radius: 1.5
                             color: "#86faff"
+                            // Unfold from the center without delaying live audio updates.
+                            scale: Math.max(0, Math.min(1, 1.6 * waveLayer.opacity - 0.15 * Math.abs(index - 4)))
                             Behavior on height {
                                 NumberAnimation {
                                     duration: 3 + 20 * amp > height ? 32 : 96
