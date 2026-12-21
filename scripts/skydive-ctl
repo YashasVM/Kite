@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Zero-dependency fast shim for Skydive Linux & Hyprland keybinds (~10ms when warm)."""
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sock = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/skydive-{os.getuid()}")) / "skydive" / "ctl.sock"
+args = sys.argv[1:]
+if not args or args[0] in ("-h", "--help"):
+    print("usage: skydive-ctl <start|stop|status|down|up|toggle|cancel|handsfree [on|off]|tts on|off|mute [on|off]|logs [N]|text TEXT>")
+    sys.exit(0)
+
+cmd = args[0].lower()
+
+if cmd == "start":
+    raise SystemExit(subprocess.call([str(ROOT / "scripts" / "skydive-start.sh")]))
+
+if cmd == "stop":
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2.0)
+            s.connect(str(sock))
+            s.sendall(b'{"cmd":"stop"}\n')
+            with s.makefile("rb") as response:
+                reply = json.loads(response.readline(4096))
+            if not isinstance(reply, dict) or not (reply.get("ok") and reply.get("stopping")):
+                sys.exit("Skydive daemon did not acknowledge shutdown.")
+            message = "Skydive daemon accepted the stop request."
+    except (FileNotFoundError, ConnectionRefusedError):
+        message = "Skydive daemon was not running."
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Could not confirm Skydive shutdown: {exc}")
+    hud_pid = sock.parent / "hud.pid"
+    if hud_pid.is_file():
+        try:
+            pid = int(hud_pid.read_text().strip())
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            hud_path = os.fsencode(ROOT / "skydive/hud/Hud.qml")
+            if pid > 1 and os.path.basename(argv[0]) == b"quickshell" and hud_path in argv:
+                os.kill(pid, 15)
+        except (OSError, ValueError):
+            pass
+        hud_pid.unlink(missing_ok=True)
+    print(message)
+    sys.exit(0)
+
+if cmd == "logs":
+    n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 10
+    sdir = Path.home() / ".local" / "share" / "skydive" / "sessions"
+    files = sorted(sdir.glob("*.jsonl")) if sdir.is_dir() else []
+    if not files:
+        print("(no recorded sessions yet)")
+        sys.exit(0)
+    for line in files[-1].read_text("utf-8", errors="replace").splitlines()[-n:]:
+        print(line)
+    sys.exit(0)
+
+if cmd in ("down", "up", "toggle", "cancel", "status"):
+    payload = {"cmd": cmd}
+elif cmd in ("handsfree", "mute", "tts"):
+    if cmd == "tts" and (len(args) != 2 or args[1].lower() not in ("on", "off")):
+        sys.exit("usage: skydive-ctl tts on|off")
+    payload = {"cmd": cmd}
+    if len(args) > 1:
+        payload["enabled"] = args[1].lower() in ("1", "true", "on", "yes")
+elif cmd == "text":
+    rest = args[1:]
+    astra = bool(rest and rest[0] == "--astra")
+    if astra:
+        rest = rest[1:]
+    payload = {"cmd": "text", "text": " ".join(rest), "astra": astra}
+else:
+    payload = {"cmd": "text", "text": " ".join(args)}
+
+
+def send(req: dict) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(35.0)
+        s.connect(str(sock))
+        s.sendall((json.dumps(req) + "\n").encode())
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    return json.loads(buf.decode().strip()) if buf.strip() else {"ok": False}
+
+
+try:
+    resp = send(payload)
+except (FileNotFoundError, ConnectionRefusedError):
+    if cmd == "status":
+        print(json.dumps({"ok": False, "running": False, "hint": "Run: skydive-ctl start"}))
+        sys.exit(1)
+    # Auto-start Skydive daemon + HUD cleanly on demand
+    rc = subprocess.call([str(ROOT / "scripts" / "skydive-start.sh")], stdout=subprocess.DEVNULL)
+    if rc != 0:
+        print("error: failed to start Skydive daemon", file=sys.stderr)
+        sys.exit(1)
+    resp = send(payload)
+
+if payload.get("cmd") == "text":
+    print(f"[{resp.get('tier', '?')} | {resp.get('latency_ms', 0):.1f}ms] {resp.get('summary', resp.get('error', ''))}")
+else:
+    print(json.dumps(resp))
+sys.exit(0 if resp.get("ok") else 1)

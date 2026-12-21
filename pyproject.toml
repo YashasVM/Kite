@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skydive-linux"
+version = "0.1.0"
+description = "Ultra-low-latency open-source voice & vision computer-use assistant for Hyprland / Omarchy Linux"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "onnx-asr==0.13.0",
+  "onnxruntime==1.23.2",
+  "numpy==2.5.5",
+  "sounddevice==0.5.6",
+  "pillow==13.0.0",
+  "rapidfuzz>=3.9.0",
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+skydive = "skydive.daemon:main"
+skydive-ctl = "skydive.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["skydive*"]
