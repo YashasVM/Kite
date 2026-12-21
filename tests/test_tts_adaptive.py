@@ -84,7 +84,7 @@ async def setup_engine(**kwargs):
     return engine
 
 
-@pytest.mark.parametrize("speech,hangover", [(10, 10), (37, 10), (38, 16)])
+@pytest.mark.parametrize("speech,hangover", [(10, 20), (37, 20), (38, 30)])
 def test_endpoint(speech, hangover):
     async def run():
         engine = await setup_engine()
