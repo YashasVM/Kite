@@ -21,9 +21,9 @@
 ## Highlights
 
 - **Apple Dynamic Island–Inspired Quickshell HUD**
-  - Top-centered matte `#000000` capsule (`4× MSAA`) anchored cleanly beneath your top bar with click-through Wayland layer-shell masking.
-  - **One-click Always-On Listening:** Click the pill to toggle listening on/off (green live dot when armed, power button on the right to quit).
-  - **Real 9-Band FFT Silver Waveform:** Live 30 Hz voice spectrum analyzer (`80 Hz – 5.6 kHz`) with perceptual dB normalization — reacts genuinely to your voice and settles into quiet dots in silence.
+  - Floating Skydive logo anchored cleanly beneath your top bar with click-through Wayland layer-shell masking.
+  - **One-click Always-On Listening:** Click the logo to switch between gray with one arc (off) and glowing cyan with two arcs (on).
+  - **Live 9-Band FFT Waveform:** Live 30 Hz voice spectrum analyzer (`80 Hz – 5.6 kHz`) with perceptual dB normalization — replaces the logo with a translucent waveform during voice capture.
   - **Live Activity Command Pill:** Pops up smoothly when running shell commands or multi-step tasks with a monochrome progress track, command preview, and one-click Stop.
   - **Atomic Confirmation Cards:** Destructive shell commands (`sudo`, `rm -rf`, `git push --force`, etc.) expand with the full unwrapped command and `Cancel` / `Run` controls tied to a single-use `confirm_id`.
 
@@ -50,7 +50,7 @@
   <img src="assets/skydive-how-it-works.png" alt="How Skydive Works — From your voice to action in 4 simple steps" width="100%" />
 </p>
 
-1. **You Speak:** Click the top pill once to turn listening on, say what you want naturally (*"Open Chrome here"*, *"Mute YouTube"*), and pause.
+1. **You Speak:** Click the floating logo once to turn listening on, say what you want naturally (*"Open Chrome here"*, *"Mute YouTube"*), and pause.
 2. **Heard Locally:** Your PC transcribes your voice 100% on-device while the Dynamic Island waveform responds live — zero audio leaves your machine.
 3. **Fast Lane or Smart Lane:** Simple commands (workspaces, apps, volume, brightness) run directly on Hyprland in **~3 ms**. Multi-step visual tasks look at your screen, chain actions together, and ask before running risky shell commands.
 4. **Done & Ready:** The pill shows progress while working, fades quietly when finished, and stays ready until you click it off.
@@ -135,9 +135,9 @@ skydive-ctl stop
 
 | Interaction | Action |
 |---|---|
-| **Left-click pill** | Toggle always-on listening **ON / OFF** |
-| **Right-click pill** | One-shot click-to-speak (auto-submits when you pause) |
-| **Power icon (right)** | Quit Skydive daemon & HUD |
+| **Left-click logo** | Toggle always-on listening **ON / OFF** |
+| **Right-click logo** | One-shot click-to-speak (auto-submits when you pause) |
+| **Middle-click logo** | Quit Skydive daemon & HUD |
 | **Red stop square** | Emergency-stop active task & release held keys |
 | **Cancel / Run** | Reject or approve a destructive shell command |
 

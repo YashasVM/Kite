@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Controls as QQC
 import Quickshell
 import Quickshell.Io
@@ -45,8 +46,6 @@ ShellRoot {
         return "idle"
     }
 
-    readonly property var waveEnvelope: [0.60, 0.78, 0.90, 0.97, 1.0, 0.97, 0.90, 0.78, 0.60]
-
     function bandEnergy(idx: int): real {
         if (audioBands && audioBands.length > idx) {
             const v = Number(audioBands[idx])
@@ -80,11 +79,9 @@ ShellRoot {
         }
     }
 
-    onListeningChanged: {
-        if (!listening) {
-            audioLevel = 0
-            audioBands = [0, 0, 0, 0, 0, 0, 0, 0, 0]
-        }
+    onCaptureIdChanged: {
+        audioLevel = 0
+        audioBands = [0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 
     Timer {
@@ -225,7 +222,6 @@ ShellRoot {
 
         mask: Region { item: shell }
 
-        // Pure matte jet-black Apple Dynamic Island capsule anchored top-center, expanding downward.
         Rectangle {
             id: shell
             anchors.top: parent.top
@@ -241,8 +237,8 @@ ShellRoot {
             readonly property int morphEasing: root.visualMode === "idle" ? Easing.InOutCubic : Easing.OutQuart
 
             width: {
-                if (root.visualMode === "idle") return 138
-                if (root.visualMode === "listening") return 248
+                if (root.visualMode === "idle") return 54
+                if (root.visualMode === "listening") return 114
                 if (root.visualMode === "thinking") return 232
                 if (root.visualMode === "running") return 312
                 if (root.visualMode === "brief") return 156
@@ -251,8 +247,8 @@ ShellRoot {
             }
 
             height: {
-                if (root.visualMode === "idle") return 34
-                if (root.visualMode === "listening") return 42
+                if (root.visualMode === "idle") return 54
+                if (root.visualMode === "listening") return 34
                 if (root.visualMode === "thinking") return 44
                 if (root.visualMode === "running") return 54
                 if (root.visualMode === "brief") return 36
@@ -263,8 +259,11 @@ ShellRoot {
             }
 
             radius: Math.min(height / 2, 26)
-            color: "#000000"
-            border.color: "#1CFFFFFF"
+            readonly property bool idle: root.visualMode === "idle"
+            color: idle ? "transparent" : root.listening ? "#9920394a" : "#000000"
+            border.color: idle ? "transparent" : root.listening ? "#6677efff" : "#1CFFFFFF"
+            Behavior on color { ColorAnimation { duration: 210 } }
+            Behavior on border.color { ColorAnimation { duration: 210 } }
             border.width: 1
             antialiasing: true
             smooth: true
@@ -288,145 +287,89 @@ ShellRoot {
                 }
             }
 
-            // ═══════════════════════════════════════════════════════════════
-            // 1. IDLE / ARMED COMPACT PILL (138 x 34)
-            // ═══════════════════════════════════════════════════════════════
+            // The floating mark morphs into the waveform during capture.
             IslandLayer {
-                active: root.visualMode === "idle"
-                anchors.top: parent.top
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 138
-                height: 34
+                active: shell.idle
+                anchors.centerIn: parent
+                width: 54
+                height: 54
+                scale: 0.78 + opacity * 0.22
+
+                Canvas {
+                    id: mark
+                    anchors.centerIn: parent
+                    width: 36
+                    height: 36
+                    property real power: root.handsfree ? 1 : 0
+                    Behavior on power {
+                        NumberAnimation { duration: 300; easing.type: Easing.InOutCubic }
+                    }
+                    onPowerChanged: requestPaint()
+                    layer.enabled: true
+                    layer.effect: MultiEffect {
+                        shadowEnabled: true
+                        shadowColor: "#00ebff"
+                        shadowOpacity: mark.power * 0.85
+                        shadowBlur: 0.35
+                        shadowVerticalOffset: 0
+                        shadowHorizontalOffset: 0
+                    }
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        const tint = Qt.rgba(0.52 * (1 - power), 0.54 + 0.42 * power, 0.59 + 0.41 * power, 1)
+                        ctx.fillStyle = tint
+                        ctx.beginPath()
+                        ctx.moveTo(1, 13)
+                        ctx.lineTo(9, 13)
+                        ctx.lineTo(18, 25)
+                        ctx.lineTo(27, 13)
+                        ctx.lineTo(35, 13)
+                        ctx.lineTo(18, 35)
+                        ctx.closePath()
+                        ctx.fill()
+                        const white = 0.8 + power * 0.2
+                        ctx.fillStyle = Qt.rgba(white, white, white, 1)
+                        ctx.beginPath()
+                        ctx.moveTo(12, 12)
+                        ctx.lineTo(18, 14.5)
+                        ctx.lineTo(24, 12)
+                        ctx.lineTo(18, 21)
+                        ctx.closePath()
+                        ctx.fill()
+                        ctx.lineCap = "round"
+                        ctx.lineWidth = 1.8
+                        ctx.strokeStyle = tint
+                        ctx.beginPath()
+                        ctx.arc(18, 21, 13, -Math.PI / 2 - 0.55, -Math.PI / 2 + 0.55)
+                        ctx.stroke()
+                        ctx.globalAlpha = power
+                        ctx.beginPath()
+                        ctx.arc(18, 21, 18, -Math.PI / 2 - power * 0.58, -Math.PI / 2 + power * 0.58)
+                        ctx.stroke()
+                    }
+                }
 
                 MouseArea {
-                    id: idleMouse
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    anchors.left: parent.left
-                    anchors.right: quitBtn.left
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                     cursorShape: Qt.PointingHandCursor
                     onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) {
-                            root.send({cmd: "toggle_ptt"})
-                        } else {
-                            root.send({cmd: "toggle_handsfree"})
-                        }
+                        if (mouse.button === Qt.MiddleButton) root.send({cmd: "quit"})
+                        else if (mouse.button === Qt.RightButton) root.send({cmd: "toggle_ptt"})
+                        else root.send({cmd: "toggle_handsfree"})
                     }
-
-                    QQC.ToolTip.text: root.handsfree
-                        ? "Listening · Click to turn off"
-                        : "Click to start listening"
-                    QQC.ToolTip.visible: containsMouse && root.visualMode === "idle"
-                    QQC.ToolTip.delay: 500
-                }
-
-                Row {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.leftMargin: 14
-                    spacing: 8
-
-                    // Apple-style active green dot when ON, muted mic glyph when OFF
-                    Rectangle {
-                        visible: root.handsfree
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 6
-                        height: 6
-                        radius: 3
-                        antialiasing: true
-                        color: "#30D158"
-                    }
-
-                    Canvas {
-                        id: idleMic
-                        visible: !root.handsfree
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 14
-                        height: 14
-                        onPaint: {
-                            const ctx = getContext("2d")
-                            ctx.clearRect(0, 0, width, height)
-                            ctx.strokeStyle = "#8E8E93"
-                            ctx.lineWidth = 1.4
-                            ctx.lineCap = "round"
-                            ctx.beginPath()
-                            ctx.roundedRect(4.8, 1.5, 4.4, 7.0, 2.2, 2.2)
-                            ctx.moveTo(2.8, 6.8)
-                            ctx.arc(7.0, 6.8, 4.2, Math.PI, 0, true)
-                            ctx.moveTo(7.0, 11.0)
-                            ctx.lineTo(7.0, 13.0)
-                            ctx.stroke()
-                        }
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.handsfree ? "Listening" : "Skydive"
-                        font.family: "Adwaita Sans"
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
-                        color: root.handsfree ? "#F5F5F7" : "#A1A1A6"
-                    }
-                }
-
-                // Minimal monochrome power/quit button on right end of idle pill
-                Rectangle {
-                    id: quitBtn
-                    anchors.right: parent.right
-                    anchors.rightMargin: 5
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 24
-                    height: 24
-                    radius: 12
-                    antialiasing: true
-                    color: quitArea.pressed ? "#3A3A3C" : quitArea.containsMouse ? "#1C1C1E" : "transparent"
-                    Behavior on color { ColorAnimation { duration: 90 } }
-
-                    Canvas {
-                        id: quitIcon
-                        anchors.centerIn: parent
-                        width: 13
-                        height: 13
-                        property bool hovered: quitArea.containsMouse
-                        onHoveredChanged: requestPaint()
-                        onPaint: {
-                            const ctx = getContext("2d")
-                            ctx.clearRect(0, 0, width, height)
-                            ctx.strokeStyle = hovered ? "#FF453A" : "#8E8E93"
-                            ctx.lineWidth = 1.4
-                            ctx.lineCap = "round"
-                            ctx.beginPath()
-                            ctx.arc(6.5, 7.0, 4.2, -0.85, Math.PI + 0.85)
-                            ctx.moveTo(6.5, 1.8)
-                            ctx.lineTo(6.5, 5.8)
-                            ctx.stroke()
-                        }
-                    }
-
-                    MouseArea {
-                        id: quitArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.send({cmd: "quit"})
-                        QQC.ToolTip.text: "Quit Skydive"
-                        QQC.ToolTip.visible: containsMouse && root.visualMode === "idle"
-                        QQC.ToolTip.delay: 450
-                    }
+                    QQC.ToolTip.text: "Click to toggle listening · Right-click to speak once · Middle-click to quit"
+                    QQC.ToolTip.visible: containsMouse && shell.idle
+                    QQC.ToolTip.delay: 800
+                    hoverEnabled: true
                 }
             }
 
-            // ═══════════════════════════════════════════════════════════════
-            // 2. LISTENING PILL (248 x 42) — REAL 9-BAND SILVER WAVEFORM
-            // ═══════════════════════════════════════════════════════════════
             IslandLayer {
-                active: root.visualMode === "listening"
-                anchors.top: parent.top
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 248
-                height: 42
+                active: root.listening
+                anchors.fill: parent
+                scale: 0.8 + opacity * 0.2
 
                 MouseArea {
                     anchors.fill: parent
@@ -434,61 +377,28 @@ ShellRoot {
                     onClicked: root.send({cmd: "toggle_ptt"})
                 }
 
-                // Apple 5px orange microphone capture dot
-                Rectangle {
-                    id: micDot
-                    anchors.left: parent.left
-                    anchors.leftMargin: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 5
-                    height: 5
-                    radius: 2.5
-                    color: "#FF9F0A"
-                }
-
-                // 9-bar silver FFT waveform (3px wide, 3px gaps = 51px total)
                 Row {
-                    id: waveform
-                    anchors.left: micDot.right
-                    anchors.leftMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 22
-                    spacing: 3
-
+                    anchors.centerIn: parent
+                    height: 24
+                    spacing: 5
                     Repeater {
                         model: 9
                         Rectangle {
                             required property int index
-                            readonly property real amp: Math.min(1.0, 0.72 * root.bandEnergy(index) + 0.28 * root.audioLevel)
-
+                            readonly property real amp: 0.8 * root.bandEnergy(index) + 0.2 * root.audioLevel
                             anchors.verticalCenter: parent.verticalCenter
                             width: 3
-                            height: 3 + 19 * root.waveEnvelope[index] * Math.pow(amp, 0.85)
+                            height: 3 + 20 * amp
                             radius: 1.5
-                            color: "#E5E5EA"
-
+                            color: "#86faff"
                             Behavior on height {
-                                NumberAnimation { duration: 36; easing.type: Easing.Linear }
+                                NumberAnimation {
+                                    duration: 3 + 20 * amp > height ? 32 : 96
+                                    easing.type: Easing.OutQuad
+                                }
                             }
                         }
                     }
-                }
-
-                // One-line live transcript
-                Text {
-                    anchors.left: waveform.right
-                    anchors.leftMargin: 12
-                    anchors.right: parent.right
-                    anchors.rightMargin: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.transcript || "Listening"
-                    maximumLineCount: 1
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    font.family: "Adwaita Sans"
-                    font.pixelSize: 13
-                    font.weight: root.transcript ? Font.Medium : Font.Normal
-                    color: root.transcript ? "#F5F5F7" : "#A1A1A6"
                 }
             }
 
