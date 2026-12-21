@@ -1,8 +1,20 @@
-# Skydive
+<p align="center">
+  <img src="assets/skydive-hero.png" alt="Skydive — Talk, It Acts. Voice & Vision Desktop Agent for Hyprland Linux" width="100%" />
+</p>
 
-**Ultra-low-latency, open-source voice & vision desktop assistant for Hyprland / Omarchy Linux.**
+<p align="center">
+  <a href="https://github.com/YashasVM/Skydive/releases/latest"><img src="https://img.shields.io/github/v/release/YashasVM/Skydive?style=flat-square&color=ef5a00&labelColor=131315" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Hyprland-Wayland%20Native-46c97d?style=flat-square&labelColor=131315" alt="Hyprland Wayland Native" />
+  <img src="https://img.shields.io/badge/Audio-100%25%20On--Device-58c4dc?style=flat-square&labelColor=131315" alt="100% On-Device Audio" />
+  <img src="https://img.shields.io/badge/Tests-202%20Passing-46c97d?style=flat-square&labelColor=131315" alt="202 Tests Passing" />
+</p>
 
-Talk naturally, control workspaces, apps, browsers, and shell commands in real time — backed by on-device speech recognition, native Wayland input, a warm multi-account agentic planner, and a minimal **Dynamic Island** floating HUD.
+<h1 align="center">Skydive</h1>
+
+<p align="center">
+  <b>Ultra-low-latency, open-source voice &amp; vision desktop assistant for Hyprland / Omarchy Linux.</b><br/>
+  Talk naturally to control workspaces, apps, browsers, and shell commands — backed by on-device speech, native Wayland input, multi-step batching, and a minimal <b>Dynamic Island</b> floating HUD.
+</p>
 
 ---
 
@@ -164,3 +176,18 @@ pytest -q --ignore=tests/test_agentic_e2e.py -k "not test_live_terra"
 - **Destructive Command Gate:** Shell actions matching `sudo`, `rm -rf`, `mkfs`, `dd if=`, `kill -9`, `git push --force`, `git reset --hard`, or `shutdown`/`reboot` pause for explicit voice or HUD confirmation with an atomic, expiring `confirm_id`.
 - **Sandboxed Planner:** The Codex planner runs in a read-only sandbox with all built-in tools and MCP servers disabled; it only emits structured JSON action arrays validated and executed by the local daemon.
 - **Session Logs:** Structured execution traces are stored locally in `~/.local/share/skydive/sessions/YYYY-MM-DD.jsonl`.
+
+---
+
+## Brand & Marketing Kit
+
+Ready-to-use visual brand assets live in [`assets/`](assets/):
+
+| Asset | Dimensions | Use |
+|---|---|---|
+| [`assets/skydive-mark.svg`](assets/skydive-mark.svg) / [`.png`](assets/skydive-mark.png) | `512 × 512` | App icon, avatar, favicon |
+| [`assets/skydive-logo-dark.svg`](assets/skydive-logo-dark.svg) | `960 × 220` | Dark horizontal wordmark lockup |
+| [`assets/skydive-hero.png`](assets/skydive-hero.png) | `1280 × 640` | GitHub hero banner & release header |
+| [`assets/skydive-social-card.png`](assets/skydive-social-card.png) | `1200 × 630` | X / Twitter, LinkedIn, GitHub Social Preview |
+
+**Brand Palette:** Obsidian `#0B0B0C` · Surface `#131315` · Kinetic Orange `#EF5A00` / `#FF8A3D` · Ivory `#F2F1EC` · Live Green `#46C97D` · **Typography:** `Geist Pixel` + `Geist` + `Geist Mono`.

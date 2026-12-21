@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skydive-linux"
-version = "0.2.0"
+version = "0.3.0"
 description = "Ultra-low-latency open-source voice & vision computer-use assistant for Hyprland / Omarchy Linux"
 requires-python = ">=3.12,<3.14"
 dependencies = [
