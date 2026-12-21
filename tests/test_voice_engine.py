@@ -229,3 +229,23 @@ def test_fft_spectrum_emits_independent_audio_frames_only_while_capturing():
         await engine.stop()
 
     asyncio.run(run())
+
+
+def test_waveform_click_commits_handsfree_audio():
+    async def run():
+        engine = await setup_engine()
+        try:
+            engine.set_handsfree(True)
+            samples = np.ones(4 * FRAME, dtype=np.float32)
+            engine.feed_audio(samples)
+            assert engine.listening
+            engine.toggle_once()
+            assert not engine.listening
+            await drain(engine)
+            assert len(engine.asr.calls) == 1
+            np.testing.assert_array_equal(engine.asr.calls[0], samples)
+            assert engine.handsfree
+        finally:
+            await engine.stop()
+
+    asyncio.run(run())

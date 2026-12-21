@@ -226,7 +226,8 @@ class SkydiveDaemon:
         self._hud_revision += 1
         self._hud_state = event.state
         self._hud_capture_id = event.capture_id
-        event = replace(event, handsfree=self._handsfree, revision=self._hud_revision)
+        armed = self._handsfree and self.voice.ready and self.voice.mic_available and not self.voice.muted
+        event = replace(event, handsfree=armed, revision=self._hud_revision)
         await self.hud.broadcast(event)
 
     async def _on_hud_audio(self, audio: HudAudioEvent) -> None:

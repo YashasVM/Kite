@@ -161,7 +161,17 @@ ShellRoot {
         }
     }
 
-    // Smooth staggered content container: fades out fast (70ms), fades in after 85ms (135ms)
+    // Overlap the mark and waveform so reversing a transition never blanks both.
+    component VoiceLayer: Item {
+        required property bool active
+        enabled: active
+        opacity: active ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            NumberAnimation { duration: 180; easing.type: Easing.InOutCubic }
+        }
+    }
+
     component IslandLayer: Item {
         id: layer
         required property bool active
@@ -288,7 +298,8 @@ ShellRoot {
             }
 
             // The floating mark morphs into the waveform during capture.
-            IslandLayer {
+            VoiceLayer {
+                id: logoLayer
                 active: shell.idle
                 anchors.centerIn: parent
                 width: 54
@@ -366,7 +377,8 @@ ShellRoot {
                 }
             }
 
-            IslandLayer {
+            VoiceLayer {
+                id: waveLayer
                 active: root.listening
                 anchors.fill: parent
                 scale: 0.8 + opacity * 0.2

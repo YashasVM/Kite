@@ -307,12 +307,10 @@ class VoiceEngine:
         """Click-to-speak: starts listening with auto-endpointing on silence; second click commits immediately."""
         if not self._ready or self.muted:
             return
-        if self._mode in ("once", "ptt"):
-            self._commit()
-            return
         if self.listening:
-            self.cancel()
-        self._begin("once")
+            self._commit()
+        else:
+            self._begin("once")
 
     def _infer(self):
         audio = np.concatenate(self._chunks)

@@ -487,3 +487,23 @@ def test_pool_failover_and_cooldown(brain_pool, monkeypatch, failure):
         assert (await brain_pool.run_task("test", None, None, None)).summary == ".codex"
 
     asyncio.run(run())
+
+
+def test_hud_glow_requires_a_working_microphone():
+    from skydive.daemon import SkydiveDaemon
+
+    async def run():
+        daemon = SkydiveDaemon(enable_brain=False)
+        daemon._handsfree = True
+        daemon.hud.broadcast = AsyncMock()
+        for ready, available, muted, expected in [
+            (False, True, False, False),
+            (True, False, False, False),
+            (True, True, True, False),
+            (True, True, False, True),
+        ]:
+            daemon.voice = SimpleNamespace(ready=ready, mic_available=available, muted=muted)
+            await daemon._on_hud_event(HudEvent("idle"))
+            assert daemon.hud.broadcast.call_args.args[0].handsfree is expected
+
+    asyncio.run(run())
