@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import math
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -82,6 +83,50 @@ class ParakeetAsr:
         return text.strip(), (perf_counter() - start) * 1000
 
 
+ZIPFORMER_DIR = Path.home() / ".local/share/skydive/models/zipformer-en-2023-06-26"
+
+
+_ZIPFORMER_FILES = {
+    "tokens": "tokens.txt",
+    "encoder": "encoder-epoch-99-avg-1.int8.onnx",
+    "decoder": "decoder-epoch-99-avg-1.int8.onnx",
+    "joiner": "joiner-epoch-99-avg-1.int8.onnx",
+}
+
+
+class ZipformerAsr:
+    """Offline English recognition for short desktop commands."""
+
+    def __init__(self, path=ZIPFORMER_DIR):
+        import sherpa_onnx
+
+        files = {key: str(path / name) for key, name in _ZIPFORMER_FILES.items()}
+        self.model = sherpa_onnx.OfflineRecognizer.from_transducer(num_threads=2, **files)
+
+    def warm(self):
+        self.transcribe(np.zeros(RATE * 3 // 2, np.float32))
+
+    def transcribe(self, audio_f32: np.ndarray) -> tuple[str, float]:
+        start = perf_counter()
+        stream = self.model.create_stream()
+        stream.accept_waveform(RATE, np.ascontiguousarray(audio_f32, dtype=np.float32))
+        self.model.decode_stream(stream)
+        # Zipformer can emit a word even for a digitally silent input.
+        text = stream.result.text.strip().lower() if np.any(audio_f32) else ""
+        return text, (perf_counter() - start) * 1000
+
+
+def load_asr():
+    if os.getenv("SKYDIVE_ASR") == "parakeet":
+        return ParakeetAsr()
+    if all((ZIPFORMER_DIR / name).is_file() for name in _ZIPFORMER_FILES.values()):
+        try:
+            return ZipformerAsr()
+        except (ImportError, OSError, RuntimeError):
+            log.warning("Zipformer unavailable, using Parakeet", exc_info=True)
+    return ParakeetAsr()
+
+
 class VoiceEngine:
     """Await start() before capture and stop() on shutdown. Controls are synchronous."""
 
@@ -128,11 +173,11 @@ class VoiceEngine:
         if start_mic is not None:
             self.start_mic = start_mic
         if self.asr is None:
-            self.asr = await asyncio.to_thread(ParakeetAsr)
+            self.asr = await asyncio.to_thread(load_asr)
         if self.vad is None:
             self.vad = await asyncio.to_thread(SileroVad)
         await asyncio.to_thread(self.asr.warm)
-        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parakeet")
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
         self._open()
         self._ready = True
         if self.handsfree:

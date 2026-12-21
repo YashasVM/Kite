@@ -272,3 +272,22 @@ def test_waveform_only_short_command_keeps_a_brief_pause():
             await engine.stop()
 
     asyncio.run(run())
+
+
+def test_zipformer_warm_latency():
+    import pytest
+    from skydive.voice.engine import ZIPFORMER_DIR, ZipformerAsr
+
+    if not ZIPFORMER_DIR.is_dir():
+        pytest.skip("optional English model is not installed")
+    pytest.importorskip("sherpa_onnx")
+    model = ZipformerAsr()
+    model.warm()
+    audio = np.zeros(24000, np.float32)
+    timings = []
+    for _ in range(3):
+        text, ms = model.transcribe(audio)
+        assert not text
+        timings.append(ms)
+    print("Warm 1.5 s English ASR (ms)", timings)
+    assert 0 < np.median(timings) < 150

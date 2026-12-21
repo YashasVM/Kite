@@ -103,6 +103,22 @@ ln -sf "$(pwd)/scripts/skydive-ctl" ~/.local/bin/skydive-ctl
 
 ---
 
+### Fast English speech recognition
+
+For English commands on CPU, install the optional Zipformer model in the activated environment.
+The daemon selects it when all four files and the English extra are present.
+Set `SKYDIVE_ASR=parakeet` when starting Skydive to use multilingual recognition.
+
+```bash
+pip install -e '.[english]'
+model_dir="$HOME/.local/share/skydive/models/zipformer-en-2023-06-26"
+mkdir -p "$model_dir"
+for file in tokens.txt {encoder,decoder,joiner}-epoch-99-avg-1.int8.onnx; do
+  curl -fL "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-en-2023-06-26/resolve/main/$file" -o "$model_dir/$file.part" &&
+    mv "$model_dir/$file.part" "$model_dir/$file" || break
+done
+```
+
 ## Quick Start
 
 ```bash
