@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from skydive.brain.codex_pool import parse_action
-from skydive.context import ContextHarness
+from kite.brain.codex_pool import parse_action
+from kite.context import ContextHarness
 
 
 def test_parse_mem_actions():

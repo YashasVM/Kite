@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 
-from skydive.voice.engine import FRAME, VoiceEngine
-from skydive.voice.tts import MODEL, LocalTts, clean_text
+from kite.voice.engine import FRAME, VoiceEngine
+from kite.voice.tts import MODEL, LocalTts, clean_text
 
 
 def test_clean_text():

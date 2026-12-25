@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from skydive.brain import codex_pool
-from skydive.brain.codex_pool import CodexBrain, parse_action, parse_actions_text
-from skydive.hud.server import HudServer
-from skydive.protocol import DesktopSnapshot, ExecutionResult, HudEvent
+from kite.brain import codex_pool
+from kite.brain.codex_pool import CodexBrain, parse_action, parse_actions_text
+from kite.hud.server import HudServer
+from kite.protocol import DesktopSnapshot, ExecutionResult, HudEvent
 
 
 @pytest.mark.parametrize(
@@ -116,7 +116,7 @@ def test_hud_command_pill_and_confirm_callbacks(tmp_path):
                 "acting",
                 transcript="check git status",
                 summary="Running command",
-                tier="terra",
+                tier="luna",
                 progress=-1.0,
                 step=1,
                 max_steps=6,
@@ -142,11 +142,11 @@ def test_hud_command_pill_and_confirm_callbacks(tmp_path):
 
 
 def test_daemon_audio_never_clobbers_state_and_ptt_bypasses_wake_word(monkeypatch):
-    from skydive.daemon import SkydiveDaemon
-    from skydive.protocol import HudAudioEvent
+    from kite.daemon import KiteDaemon
+    from kite.protocol import HudAudioEvent
 
     async def run():
-        daemon = SkydiveDaemon(enable_mic=False, enable_brain=False)
+        daemon = KiteDaemon(enable_mic=False, enable_brain=False)
         daemon._handsfree = True
         daemon._last_interaction_at = -100.0
         sent_states, sent_audio = [], []
@@ -190,10 +190,10 @@ def test_daemon_audio_never_clobbers_state_and_ptt_bypasses_wake_word(monkeypatc
 
 
 def test_daemon_atomic_confirmation_and_preservation():
-    from skydive.daemon import SkydiveDaemon
+    from kite.daemon import KiteDaemon
 
     async def run():
-        daemon = SkydiveDaemon(enable_mic=False, enable_brain=False)
+        daemon = KiteDaemon(enable_mic=False, enable_brain=False)
         daemon.hud.broadcast = AsyncMock()
         ran = []
         daemon._run_shell = AsyncMock(side_effect=lambda cmd: ran.append(cmd) or "done")
@@ -257,13 +257,13 @@ def test_vision_then_interrupt():
     asyncio.run(run())
 
 
-def test_live_terra():
+def test_live_luna():
     async def run():
         brain = CodexBrain()
         try:
             start = time.monotonic()
             await brain.warm()
-            spare = brain._spare_threads["gpt-6.1-terra"]
+            spare = brain._spare_threads["gpt-6-luna"]
             warm_ms = (time.monotonic() - start) * 1000
             result = await brain.run_task(
                 'Say hello and finish immediately with ["d","Hello!"].',
@@ -272,11 +272,11 @@ def test_live_terra():
                 None,
             )
             await asyncio.gather(*brain._background)
-            assert brain._spare_threads["gpt-6.1-terra"] != spare
-            print(f"warm {warm_ms:.0f} ms, Terra {result.latency_ms:.0f} ms")
+            assert brain._spare_threads["gpt-6-luna"] != spare
+            print(f"warm {warm_ms:.0f} ms, Luna {result.latency_ms:.0f} ms")
             assert (
                 result.ok
-                and result.tier == "terra"
+                and result.tier == "luna"
                 and "hello" in result.summary.lower()
             ), result
         finally:
@@ -300,7 +300,7 @@ def test_failure_replans_with_fresh_screen(raises):
 
     class Brain(CodexBrain):
         async def _warm(self):
-            self._spare_threads["gpt-6.1-terra"] = "ready"
+            self._spare_threads["gpt-6-luna"] = "ready"
 
         async def _turn(self, thread, items, generation, frame_size):
             payload = json.loads(items[-1]["text"])
@@ -330,10 +330,10 @@ def test_failure_replans_with_fresh_screen(raises):
 def test_daemon_waits_for_target_window_before_typing(monkeypatch):
     from unittest.mock import AsyncMock
 
-    from skydive.daemon import SkydiveDaemon
-    from skydive.hypr.actions import LocalExecutor
-    from skydive.hypr.apps import AppEntry
-    from skydive.protocol import EscalateAction, WindowInfo
+    from kite.daemon import KiteDaemon
+    from kite.hypr.actions import LocalExecutor
+    from kite.hypr.apps import AppEntry
+    from kite.protocol import EscalateAction, WindowInfo
 
     events = []
     app = AppEntry("foot.desktop", "Foot", ("foot",), "foot")
@@ -357,12 +357,12 @@ def test_daemon_waits_for_target_window_before_typing(monkeypatch):
 
     class Brain(CodexBrain):
         async def _warm(self):
-            self._spare_threads["gpt-6.1-terra"] = "ready"
+            self._spare_threads["gpt-6-luna"] = "ready"
 
         async def _turn(self, thread, items, generation, frame_size):
             return [["app", "foot", 5], ["t", "hello"], ["d", "Typed"]], "batch"
 
-    daemon = SkydiveDaemon(enable_mic=False)
+    daemon = KiteDaemon(enable_mic=False)
     daemon.brain = Brain()
     daemon.hypr = Desktop()
     daemon.apps = SimpleNamespace(resolve=lambda name: app if name in ("foot", "foot.desktop") else None)
@@ -370,7 +370,7 @@ def test_daemon_waits_for_target_window_before_typing(monkeypatch):
     daemon.router = SimpleNamespace(route=lambda _: EscalateAction())
     daemon.capturer = SimpleNamespace(grab=AsyncMock(return_value=b"screen"))
     daemon.vinput = SimpleNamespace(type_text=AsyncMock(side_effect=lambda text: events.append(("type", text))))
-    monkeypatch.setattr("skydive.daemon.record_session_event", lambda _: None)
+    monkeypatch.setattr("kite.daemon.record_session_event", lambda _: None)
     result = asyncio.run(daemon.handle_command("open foot and type hello"))
     assert result.ok, result
     assert events == [("launch", "foot", 5), ("focus", "0x5"), ("type", "hello")]
@@ -394,7 +394,7 @@ def test_queued_interrupt_and_empty_turn_limit():
         turns = 0
 
         async def _warm(self):
-            self._spare_threads["gpt-6.1-terra"] = "ready"
+            self._spare_threads["gpt-6-luna"] = "ready"
 
         async def _turn(self, thread, items, generation, frame_size):
             self.turns += 1
@@ -417,7 +417,7 @@ def test_queued_interrupt_and_empty_turn_limit():
 def test_rotated_snapshot_and_targeted_dispatch():
     from unittest.mock import AsyncMock
 
-    from skydive.hypr.ipc import HyprClient
+    from kite.hypr.ipc import HyprClient
 
     async def run():
         client = HyprClient()
@@ -453,7 +453,7 @@ def brain_pool(tmp_path, monkeypatch):
     (tmp_path / ".codex-alias").symlink_to(tmp_path / ".codex")
     pool = codex_pool.CodexBrainPool()
     for worker in pool.workers:
-        worker.run_task = AsyncMock(return_value=ExecutionResult(True, worker.account_name, "terra", 1))
+        worker.run_task = AsyncMock(return_value=ExecutionResult(True, worker.account_name, "luna", 1))
     return pool
 
 

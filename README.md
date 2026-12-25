@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="assets/skydive-hero.png" alt="Skydive — Talk, It Acts. Voice & Vision Desktop Agent for Hyprland Linux" width="100%" />
+  <img src="assets/kite-hero.png" alt="Kite — Talk, It Acts. Voice & Vision Desktop Agent for Hyprland Linux" width="100%" />
 </p>
 
 <p align="center">
-  <a href="https://github.com/YashasVM/Skydive/releases/latest"><img src="https://img.shields.io/github/v/release/YashasVM/Skydive?style=flat-square&color=38bdf8&labelColor=0d1320" alt="Latest Release" /></a>
+  <a href="https://github.com/YashasVM/Kite/releases/latest"><img src="https://img.shields.io/github/v/release/YashasVM/Kite?style=flat-square&color=38bdf8&labelColor=0d1320" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Hyprland-Wayland%20Native-34d399?style=flat-square&labelColor=0d1320" alt="Hyprland Wayland Native" />
   <img src="https://img.shields.io/badge/Audio-100%25%20On--Device-bae6fd?style=flat-square&labelColor=0d1320" alt="100% On-Device Audio" />
   <img src="https://img.shields.io/badge/Tests-202%20Passing-34d399?style=flat-square&labelColor=0d1320" alt="202 Tests Passing" />
 </p>
 
-<h1 align="center">Skydive</h1>
+<h1 align="center">Kite</h1>
 
 <p align="center">
   <b>Ultra-low-latency, open-source voice &amp; vision desktop assistant for Hyprland / Omarchy Linux.</b><br/>
@@ -39,7 +39,7 @@
   - Fast `grim` screen capture (~23 ms), on-demand high-resolution crops, menu-prioritized AT-SPI accessibility snapshots (`MENU` / `MENU_ITEM` first), Zen Browser tab/history inspection, and native Wayland virtual pointer/keyboard input (`wtype` + virtual pointer).
   - Chains 2–5 predictable actions per turn, skips redundant verification screenshots on deterministic commands, and handles popup context menus (like *"Mute YouTube"*) with automatic compositor settle timing.
 
-- **Warm Agentic Brain (`gpt-6.1-terra` / `gpt-6.3-astra`)**
+- **Warm Agentic Brain (`gpt-6-luna` / `gpt-6.3-astra`)**
   - Warm `codex app-server` pool with automatic multi-account round-robin and cooldown failover, rolling conversational memory, mid-task voice steering, and structured JSONL session traces.
 
 ---
@@ -47,7 +47,7 @@
 ## How It Works
 
 <p align="center">
-  <img src="assets/skydive-how-it-works.png" alt="How Skydive Works — From your voice to action in 4 simple steps" width="100%" />
+  <img src="assets/kite-how-it-works.png" alt="How Kite Works — From your voice to action in 4 simple steps" width="100%" />
 </p>
 
 1. **You Speak:** Click the top pill once to turn listening on, say what you want naturally (*"Open Chrome here"*, *"Mute YouTube"*), and pause.
@@ -62,7 +62,7 @@
 ```mermaid
 flowchart LR
     Mic["16 kHz Mic"] --> Voice["VoiceEngine\n(Silero VAD + Parakeet v3 + 9-Band FFT)"]
-    Voice -->|Transcript + Origin| Daemon["SkydiveDaemon\n(Authoritative State Machine)"]
+    Voice -->|Transcript + Origin| Daemon["KiteDaemon\n(Authoritative State Machine)"]
     Voice -->|30 Hz Audio Frames| HUD["Quickshell Dynamic Island HUD"]
     Daemon --> Router["Tier-0/1 Local Router\n(~2-10 ms)"]
     Router -->|Local Action| Hypr["Hyprland IPC + AppIndex"]
@@ -80,25 +80,26 @@ flowchart LR
 - **System tools:** `quickshell`, `grim`, `wtype`, `wpctl`, `brightnessctl` (optional), `codex` CLI (for Tier-2 agentic tasks)
 - **Local voice models:**
   - Silero VAD: `~/.local/share/superwhisper/models/vad-v2.onnx`
-  - Parakeet ASR: `~/.freefall/models/parakeet-tdt-0.6b-v3-int8`
+  - Parakeet ASR: `~/.local/share/kite/models/parakeet-tdt-0.6b-v3-int8`
 
 ---
 
 ## Installation
 
-```bash
-git clone https://github.com/YashasVM/Skydive.git
-cd Skydive
+### One-line Linux onboarding (recommended)
 
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
+```bash
+curl -fsSL https://raw.githubusercontent.com/YashasVM/Kite/main/scripts/kite-install.sh | sh
 ```
 
-Optionally symlink `skydive-ctl` into your `PATH`:
+This installs `~/.local/bin/kite`, `~/.local/bin/kite-ctl`, and the desktop launcher entry, checks your Hyprland/Quickshell/voice dependencies, reuses your existing Codex CLI sign-in safely (never reads or copies tokens), and sets up `.venv`.
+
+### From source
 
 ```bash
-ln -sf "$(pwd)/scripts/skydive-ctl" ~/.local/bin/skydive-ctl
+git clone https://github.com/YashasVM/Kite.git
+cd Kite
+sh scripts/kite-install.sh
 ```
 
 ---
@@ -106,27 +107,30 @@ ln -sf "$(pwd)/scripts/skydive-ctl" ~/.local/bin/skydive-ctl
 ## Quick Start
 
 ```bash
-# Start the resident daemon and Dynamic Island HUD
-./scripts/skydive-start.sh
+kite                # Open the Dynamic Island HUD (starts daemon + Quickshell HUD)
+kite bg             # Start daemon + Dynamic Island HUD in the background
+kite stop           # Stop daemon + Dynamic Island HUD
+kite ask "..."      # Send a quick text command
+kite status         # Show daemon, HUD, Codex auth & mic status
+kite doctor         # Check Hyprland, Quickshell & voice models
+kite onboard        # Re-run interactive Linux onboarding
+```
 
-# Check daemon, microphone, and account status
-skydive-ctl status
+Or use `kite-ctl` directly:
 
-# Send a text command directly
-skydive-ctl text "open Zen Browser on workspace 2"
-
+```bash
 # Force the higher-capability Astra model for a complex request
-skydive-ctl text --astra "inspect the open browser tabs and summarize them"
+kite-ctl text --astra "inspect the open browser tabs and summarize them"
 
 # Toggle hands-free listening from the CLI
-skydive-ctl handsfree on
-skydive-ctl handsfree off
+kite-ctl handsfree on
+kite-ctl handsfree off
 
 # Inspect recent JSONL session traces
-skydive-ctl logs 10
+kite-ctl logs 10
 
 # Stop daemon + HUD cleanly
-skydive-ctl stop
+kite-ctl stop
 ```
 
 ---
@@ -137,7 +141,7 @@ skydive-ctl stop
 |---|---|
 | **Left-click pill** | Toggle always-on listening **ON / OFF** |
 | **Right-click pill** | One-shot click-to-speak (auto-submits when you pause) |
-| **Power icon (right)** | Quit Skydive daemon & HUD |
+| **Power icon (right)** | Quit Kite daemon & HUD |
 | **Red stop square** | Emergency-stop active task & release held keys |
 | **Cancel / Run** | Reject or approve a destructive shell command |
 
@@ -146,10 +150,10 @@ skydive-ctl stop
 ## Project Layout
 
 ```text
-skydive/
+kite/
 ├── daemon.py          # Unified asyncio daemon, state machine, confirmation & session recorder
 ├── protocol.py        # Typed contracts: HudEvent, HudAudioEvent, actions & snapshots
-├── cli.py             # Control CLI (skydive-ctl)
+├── cli.py             # Control CLI (kite-ctl)
 ├── voice/
 │   ├── engine.py      # 16 kHz capture, Silero VAD, Parakeet ASR, 9-band FFT analyzer
 │   └── tts.py         # Optional local Piper TTS with barge-in support
@@ -178,7 +182,7 @@ skydive/
 
 ```bash
 source .venv/bin/activate
-pytest -q --ignore=tests/test_agentic_e2e.py -k "not test_live_terra"
+pytest -q --ignore=tests/test_agentic_e2e.py -k "not test_live_luna"
 ```
 
 ---
@@ -188,7 +192,7 @@ pytest -q --ignore=tests/test_agentic_e2e.py -k "not test_live_terra"
 - **100% On-Device Audio:** Microphone audio is processed locally by Silero VAD and `parakeet:v3`; raw audio never leaves your machine.
 - **Destructive Command Gate:** Shell actions matching `sudo`, `rm -rf`, `mkfs`, `dd if=`, `kill -9`, `git push --force`, `git reset --hard`, or `shutdown`/`reboot` pause for explicit voice or HUD confirmation with an atomic, expiring `confirm_id`.
 - **Sandboxed Planner:** The Codex planner runs in a read-only sandbox with all built-in tools and MCP servers disabled; it only emits structured JSON action arrays validated and executed by the local daemon.
-- **Session Logs:** Structured execution traces are stored locally in `~/.local/share/skydive/sessions/YYYY-MM-DD.jsonl`.
+- **Session Logs:** Structured execution traces are stored locally in `~/.local/share/kite/sessions/YYYY-MM-DD.jsonl`.
 
 ---
 
@@ -198,10 +202,10 @@ Ready-to-use visual brand assets live in [`assets/`](assets/):
 
 | Asset | Dimensions | Use |
 |---|---|---|
-| [`assets/skydive-mark.svg`](assets/skydive-mark.svg) / [`.png`](assets/skydive-mark.png) | `512 × 512` | App icon, avatar, favicon |
-| [`assets/skydive-logo-dark.svg`](assets/skydive-logo-dark.svg) | `960 × 220` | Dark horizontal wordmark lockup |
-| [`assets/skydive-hero.png`](assets/skydive-hero.png) | `1280 × 640` | GitHub hero banner & release header |
-| [`assets/skydive-how-it-works.png`](assets/skydive-how-it-works.png) | `1280 × 560` | Plain-English 4-step user flowchart |
-| [`assets/skydive-social-card.png`](assets/skydive-social-card.png) | `1200 × 630` | X / Twitter, LinkedIn, GitHub Social Preview |
+| [`assets/kite-mark.svg`](assets/kite-mark.svg) / [`.png`](assets/kite-mark.png) | `512 × 512` | App icon, avatar, favicon |
+| [`assets/kite-logo-dark.svg`](assets/kite-logo-dark.svg) | `960 × 220` | Dark horizontal wordmark lockup |
+| [`assets/kite-hero.png`](assets/kite-hero.png) | `1280 × 640` | GitHub hero banner & release header |
+| [`assets/kite-how-it-works.png`](assets/kite-how-it-works.png) | `1280 × 560` | Plain-English 4-step user flowchart |
+| [`assets/kite-social-card.png`](assets/kite-social-card.png) | `1200 × 630` | X / Twitter, LinkedIn, GitHub Social Preview |
 
 **Brand Palette:** Stratosphere Obsidian `#05070B` · Deep Slate `#0D1320` · Glacial Sky `#38BDF8` / `#BAE6FD` · Frost White `#F8FAFC` · Live Emerald `#34D399` · **Typography:** `Geist` + `Geist Mono`.

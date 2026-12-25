@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import sounddevice as sd
 
-from skydive.voice.engine import FRAME, MAX_AUDIO, PRE_ROLL, RATE, ParakeetAsr, SileroVad, VoiceEngine
+from kite.voice.engine import FRAME, MAX_AUDIO, PRE_ROLL, RATE, ParakeetAsr, SileroVad, VoiceEngine
 
 
 def test_silero():
@@ -226,6 +226,28 @@ def test_fft_spectrum_emits_independent_audio_frames_only_while_capturing():
         assert max(ev.bands[2:5]) > ev.bands[8] + 0.25
         # Only the initial listening state event was emitted, not per-frame state overwrites.
         assert len([e for e in hud if e.state == "listening"]) == 1
+        await engine.stop()
+
+    asyncio.run(run())
+
+
+def test_background_noise_rejected_by_adaptive_energy_gate():
+    async def run():
+        vad = Mock()
+        vad.prob.return_value = 0.9  # Simulate Silero false-triggering on distant chatter / fan noise
+        engine = VoiceEngine(AsyncMock(), asr=FakeAsr(), vad=vad, start_mic=False)
+        await engine.start()
+        engine.set_handsfree(True)
+
+        # Quiet background noise (RMS ~0.008) must NOT trigger VAD capture
+        bg = np.full(FRAME * 4, 0.008, dtype=np.float32)
+        engine.feed_audio(bg)
+        assert not engine.listening
+
+        # Near-field voice (RMS ~0.06) triggers cleanly
+        near = np.full(FRAME * 2, 0.06, dtype=np.float32)
+        engine.feed_audio(near)
+        assert engine.listening
         await engine.stop()
 
     asyncio.run(run())

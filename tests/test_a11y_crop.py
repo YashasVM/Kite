@@ -5,8 +5,8 @@ import os
 from PIL import Image
 import pytest
 
-from skydive.protocol import MonitorInfo
-from skydive.vision import a11y, capture
+from kite.protocol import MonitorInfo
+from kite.vision import a11y, capture
 
 
 def test_compact():
@@ -90,7 +90,7 @@ def test_timeout(tmp_path, monkeypatch):
 
 
 def test_missing_bus(monkeypatch):
-    monkeypatch.setenv("AT_SPI_BUS_ADDRESS", "unix:path=/nonexistent/skydive-test-bus")
+    monkeypatch.setenv("AT_SPI_BUS_ADDRESS", "unix:path=/nonexistent/kite-test-bus")
     async def check():
         client = a11y.A11yClient()
         try:
