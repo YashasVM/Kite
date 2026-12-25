@@ -36,15 +36,81 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
         print(
-            "usage: skydive-ctl <down|up|toggle|cancel|handsfree [on|off]|tts on|off|mute [on|off]|status|stop|text [--astra] TEXT>"
+            "usage: skydive-ctl <down|up|toggle|cancel|input|undo|jobs|cancel-job [id_or_name]|"
+            "memory [show|add|user|remove|history|search|clear]|handsfree [on|off]|tts on|off|"
+            "earcons [on|off]|mute [on|off]|status|stop|text [--astra] TEXT>"
         )
         return 0
 
     cmd = args[0].lower()
+    if cmd == "memory":
+        from skydive.context import ContextHarness
+
+        kite_dir = Path(os.environ.get("KITE_DATA_DIR", Path.home() / ".kite"))
+        harness = ContextHarness.in_data_dir(kite_dir)
+        try:
+            sub = args[1].lower() if len(args) > 1 else "show"
+            if sub == "show":
+                harness.memory.load_from_disk()
+                mem = harness.memory.entries("memory")
+                usr = harness.memory.entries("user")
+                print(f"MEMORY ({harness.memory._usage('memory', mem)}):")
+                for e in mem:
+                    print(f"  - {e}")
+                if not mem:
+                    print("  (empty)")
+                print(f"\nUSER PROFILE ({harness.memory._usage('user', usr)}):")
+                for e in usr:
+                    print(f"  - {e}")
+                if not usr:
+                    print("  (empty)")
+                recent = harness.sessions.recent(5)
+                print(f"\nRECENT RUNS ({len(recent)}):")
+                for r in recent:
+                    extra = f" | lesson: {r.lesson}" if r.lesson else ""
+                    print(f"  #{r.id} [{r.status}] {r.task} -> {r.summary or r.error or r.status}{extra}")
+                if not recent:
+                    print("  (none yet)")
+                return 0
+            if sub in ("add", "user"):
+                text = " ".join(args[2:]).strip()
+                res = harness.memory.add("user" if sub == "user" else "memory", text)
+                print(f"{res.message} ({res.usage})" if res.success else f"error: {res.message}")
+                return 0 if res.success else 1
+            if sub == "remove":
+                text = " ".join(args[2:]).strip()
+                res = harness.memory.remove("memory", text)
+                if not res.success:
+                    res = harness.memory.remove("user", text)
+                print(f"{res.message} ({res.usage})" if res.success else f"error: {res.message}")
+                return 0 if res.success else 1
+            if sub == "history":
+                rows = harness.sessions.recent(10)
+                for r in rows:
+                    extra = f" | lesson: {r.lesson}" if r.lesson else ""
+                    print(f"#{r.id} [{r.status}] ({r.app or r.mode or '-'}) {r.task} -> {r.summary or r.error or r.status}{extra}")
+                return 0
+            if sub == "search":
+                q = " ".join(args[2:]).strip()
+                rows = harness.sessions.search(q, limit=8)
+                for r in rows:
+                    extra = f" | lesson: {r.lesson}" if r.lesson else ""
+                    print(f"#{r.id} [{r.status}] ({r.app or r.mode or '-'}) {r.task} -> {r.summary or r.error or r.status}{extra}")
+                return 0
+            if sub == "clear":
+                ok, err = harness.clear_all()
+                print("cleared all memory & history" if ok else f"error: {err}")
+                return 0 if ok else 1
+            print(f"unknown memory subcommand: {sub}", file=sys.stderr)
+            return 2
+        finally:
+            harness.close()
     payload: dict
-    if cmd in ("down", "up", "toggle", "cancel", "status", "stop"):
+    if cmd in ("down", "up", "toggle", "cancel", "input", "undo", "jobs", "status", "stop"):
         payload = {"cmd": cmd}
-    elif cmd in ("handsfree", "mute", "tts"):
+    elif cmd in ("cancel-job", "cancel_job"):
+        payload = {"cmd": "cancel_job", "query": " ".join(args[1:]).strip()}
+    elif cmd in ("handsfree", "mute", "tts", "earcons"):
         if cmd == "tts" and (len(args) != 2 or args[1].lower() not in ("on", "off")):
             print("usage: skydive-ctl tts on|off", file=sys.stderr)
             return 2
