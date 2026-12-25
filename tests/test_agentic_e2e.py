@@ -4,17 +4,17 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from skydive.brain.codex_pool import CodexBrain, parse_action
-from skydive.daemon import SkydiveDaemon
-from skydive.protocol import DesktopSnapshot, WindowInfo
-from skydive.vision.a11y import UiElement
-from skydive.vision.capture import CapturedFrame
+from kite.brain.codex_pool import CodexBrain, parse_action
+from kite.daemon import KiteDaemon
+from kite.protocol import DesktopSnapshot, WindowInfo
+from kite.vision.a11y import UiElement
+from kite.vision.capture import CapturedFrame
 
 
 @pytest.fixture
 def daemon(monkeypatch):
-    monkeypatch.setattr("skydive.daemon.record_session_event", lambda _: None)
-    d = SkydiveDaemon(enable_mic=False)
+    monkeypatch.setattr("kite.daemon.record_session_event", lambda _: None)
+    d = KiteDaemon(enable_mic=False)
     d.brain = CodexBrain()
     d.brain._warm = AsyncMock()
     d.brain._create_thread = AsyncMock(return_value="test")

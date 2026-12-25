@@ -3,11 +3,13 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "skydive-linux"
+name = "kite"
 version = "0.3.0"
 description = "Ultra-low-latency open-source voice & vision computer-use assistant for Hyprland / Omarchy Linux"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+  "faster-whisper>=1.2.0",
+  "nvidia-cublas-cu12>=12.0; sys_platform == 'linux'",
   "onnx-asr==0.13.0",
   "onnxruntime==1.23.2",
   "numpy==2.5.5",
@@ -18,8 +20,8 @@ dependencies = [
 ]
 
 [project.scripts]
-skydive = "skydive.daemon:main"
-skydive-ctl = "skydive.cli:main"
+kite = "kite.daemon:main"
+kite-ctl = "kite.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["skydive*"]
+include = ["kite*"]

@@ -7,9 +7,9 @@ import struct
 
 import pytest
 
-from skydive.protocol import MonitorInfo
-from skydive.vision import input as wi
-from skydive.vision.browser import ZenInspector, decompress_mozlz4
+from kite.protocol import MonitorInfo
+from kite.vision import input as wi
+from kite.vision.browser import ZenInspector, decompress_mozlz4
 
 
 def block(size, payload):

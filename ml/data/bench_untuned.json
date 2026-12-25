@@ -1,0 +1,205 @@
+{
+  "label": "untuned-qwen3-1.7b-q4km",
+  "model": "/home/yvm/.local/share/kite/models/Qwen3-1.7B-Q4_K_M.gguf",
+  "n_eval": 300,
+  "action_accuracy_pct": 6.11,
+  "action_ok": "11/180",
+  "defer_accuracy_pct": 95.83,
+  "false_action_rate_pct": 4.17,
+  "gate_skipped_defers": "105/120",
+  "gate_skipped_actions": "9/180",
+  "valid_json_pct": 100.0,
+  "model_p50_ms": 95.4,
+  "model_p95_ms": 5000.0,
+  "e2e_p50_ms": 87.0,
+  "vram_before_mib": 3283,
+  "vram_loaded_mib": 4610,
+  "vram_delta_mib": 1327,
+  "cloud_reference": {
+    "terra_p50_ms": 1341.0,
+    "luna_p50_ms": 1624.5,
+    "terra_n": 703,
+    "luna_n": 56
+  },
+  "speedup_vs_luna": "17.0x",
+  "speedup_vs_terra": "14.1x",
+  "sample_failures": [
+    {
+      "req": "what tabs do I have open right now",
+      "gold": [
+        "defer",
+        "luna"
+      ],
+      "pred": [
+        "tab",
+        "1"
+      ],
+      "cat": "defer_summary"
+    },
+    {
+      "req": "please just pull spotify to the front",
+      "gold": [
+        "focus",
+        "w1"
+      ],
+      "pred": [
+        "defer",
+        "luna"
+      ],
+      "cat": "focus"
+    },
+    {
+      "req": "please just take this window with me to desktop 6",
+      "gold": [
+        "move",
+        "active",
+        6,
+        true
+      ],
+      "pred": [
+        "win",
+        "fullscreen"
+      ],
+      "cat": "move"
+    },
+    {
+      "req": "Okay, so can you just open a new tab in Zen and uh go to YouTube?",
+      "gold": [
+        "url",
+        "https://www.youtube.com",
+        null,
+        true
+      ],
+      "pred": [
+        "tab",
+        "new"
+      ],
+      "cat": "url"
+    },
+    {
+      "req": "Um can you open Zen Brother again?",
+      "gold": [
+        "app",
+        "Zen Browser",
+        null,
+        false
+      ],
+      "pred": [
+        "app",
+        "Zen Browser",
+        10,
+        true
+      ],
+      "cat": "app"
+    },
+    {
+      "req": "okay then pull zen browser to the front",
+      "gold": [
+        "focus",
+        "w4"
+      ],
+      "pred": [
+        "ws",
+        4
+      ],
+      "cat": "focus"
+    },
+    {
+      "req": "okay then take this window with me to desktop 4",
+      "gold": [
+        "move",
+        "active",
+        4,
+        true
+      ],
+      "pred": [
+        "defer",
+        "luna"
+      ],
+      "cat": "move"
+    },
+    {
+      "req": "would you mind make this window full screen",
+      "gold": [
+        "win",
+        "fullscreen"
+      ],
+      "pred": [
+        "defer",
+        "luna"
+      ],
+      "cat": "misc"
+    },
+    {
+      "req": "fire up discord on desktop four",
+      "gold": [
+        "app",
+        "Discord",
+        4,
+        false
+      ],
+      "pred": [
+        "app",
+        "discord",
+        5,
+        true
+      ],
+      "cat": "app"
+    },
+    {
+      "req": "okay then pop open a fresh tab",
+      "gold": [
+        "tab",
+        "new"
+      ],
+      "pred": [
+        "batch",
+        [
+          [
+            "ws",
+            3
+          ],
+          [
+            "app",
+            "spotify",
+            10,
+            true
+          ],
+          [
+            "tab",
+            "new"
+          ]
+        ]
+      ],
+      "cat": "misc"
+    },
+    {
+      "req": "okay then take this window with me to desktop 5",
+      "gold": [
+        "move",
+        "active",
+        5,
+        true
+      ],
+      "pred": [
+        "win",
+        "fullscreen"
+      ],
+      "cat": "move"
+    },
+    {
+      "req": "take this window with me to desktop 7",
+      "gold": [
+        "move",
+        "active",
+        7,
+        true
+      ],
+      "pred": [
+        "defer",
+        "luna"
+      ],
+      "cat": "move"
+    }
+  ]
+}

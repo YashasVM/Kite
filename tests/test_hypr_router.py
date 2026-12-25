@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from skydive.hypr.actions import LocalExecutor
-from skydive.hypr.apps import AppEntry, AppIndex
-from skydive.hypr.ipc import HyprClient
-from skydive.protocol import DesktopSnapshot, EscalateAction, LocalAction, WindowInfo
-from skydive.router.parser import CommandRouter
+from kite.hypr.actions import LocalExecutor
+from kite.hypr.apps import AppEntry, AppIndex
+from kite.hypr.ipc import HyprClient
+from kite.protocol import DesktopSnapshot, EscalateAction, LocalAction, WindowInfo
+from kite.router.parser import CommandRouter
 
 
 @pytest.fixture(scope="module")
@@ -119,16 +119,20 @@ def test_launch_and_focus(apps, router):
     hypr = AsyncMock(spec=HyprClient)
     hypr.snapshot.return_value = desktop()
     executor = LocalExecutor(hypr, apps)
-    for phrase in ("open zen on workspace 2", "focus zen"):
+    for phrase in ("open zen on workspace 2", "focus zen", "open zen on workspace 6"):
         result = asyncio.run(executor.execute(router.route(phrase)))
         assert result.ok and result.latency_ms >= 0 and result.transcript == phrase
         hypr.focus_address.assert_awaited_with("0xabc")
     hypr.launch_exec.assert_not_awaited()
-    hypr.workspace.assert_not_awaited()
-    result = asyncio.run(executor.execute(router.route("open zen on workspace 6")))
+    # Explicit new window request opens a separate Zen window on workspace 6
+    new_zen = WindowInfo("0xdef", "zen", "New", 6, 0, 0, 800, 600)
+    hypr.snapshot.side_effect = [desktop(), DesktopSnapshot(6, None, (), (desktop().windows[0], new_zen))]
+    result = asyncio.run(executor.execute(router.route("open zen in a new window on workspace 6")))
     assert result.ok
-    hypr.workspace.assert_awaited_once_with(6)
+    hypr.workspace.assert_awaited_with(6)
     hypr.launch_exec.assert_awaited_once_with(apps.resolve("zen").launch_command(True), 6)
+    hypr.snapshot.side_effect = None
+    hypr.snapshot.return_value = desktop()
     result = asyncio.run(executor.execute(router.route("focus terminal")))
     assert not result.ok and result.tier == "error"
     assert hypr.launch_exec.await_count == 1
@@ -148,14 +152,14 @@ def test_launch_and_focus(apps, router):
     ("search for foo & bar", ("xdg-open", "https://www.google.com/search?q=foo+%26+bar")),
 ])
 def test_external_commands(apps, router, phrase, argv):
-    with patch("skydive.hypr.actions._run") as run:
+    with patch("kite.hypr.actions._run") as run, patch("kite.hypr.actions.shutil.which", return_value=None):
         result = asyncio.run(LocalExecutor(HyprClient(), apps).execute(router.route(phrase)))
         assert result.ok
         run.assert_awaited_once_with(*argv)
 
 
 def test_missing_tool(apps, router):
-    with patch("skydive.hypr.actions._run", side_effect=FileNotFoundError("playerctl")):
+    with patch("kite.hypr.actions._run", side_effect=FileNotFoundError("playerctl")):
         result = asyncio.run(LocalExecutor(HyprClient(), apps).execute(router.route("pause")))
         assert not result.ok and "playerctl" in result.detail
 
@@ -235,15 +239,15 @@ def test_live_snapshot_latency():
 
 
 def test_conversational_local_routes():
-    from skydive.hypr.apps import AppEntry
-    from skydive.router.parser import CommandRouter
+    from kite.hypr.apps import AppEntry
+    from kite.router.parser import CommandRouter
 
     chrome = AppEntry("chromium.desktop", "Chromium", ("chromium", "chrome"), "chromium")
     apps = Mock()
     apps.resolve.side_effect = lambda q: chrome if q.strip().casefold() in ("chrome", "chromium") else None
     router = CommandRouter(apps)
 
-    r1 = router.route("Skydave, can I just open up workspace number three?")
+    r1 = router.route("Kyte, can I just open up workspace number three?")
     assert isinstance(r1, LocalAction) and r1.action == "workspace.switch" and r1.args == {"workspace": 3}
 
     r2 = router.route("Uh can I just switch back to uh workspace number two?")

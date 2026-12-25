@@ -1,0 +1,851 @@
+#!/usr/bin/env python3
+"""Kite — CLI & interactive Linux onboarding for YashasVM/Kite.
+
+Short, memorable commands:
+  kite                 Open the Kite Dynamic Island HUD (starts daemon + HUD)
+  kite bg              Start Kite daemon + Dynamic Island HUD in the background
+  kite stop            Stop Kite daemon + Dynamic Island HUD
+  kite ask "<text>"    Send a quick text command to Kite
+  kite status          Show daemon, HUD, Codex auth & voice model readiness
+  kite doctor          Check Hyprland, Quickshell, voice models, and tools
+  kite onboard         Run interactive Linux onboarding
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import platform
+import re
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import termios
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+FANCY = sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "--plain" not in sys.argv
+COLOR = FANCY and "NO_COLOR" not in os.environ
+TRUECOLOR = bool(re.search(r"truecolor|24bit", os.environ.get("COLORTERM", ""), re.I))
+
+CONFIG_DIR = Path(os.environ.get("KITE_CONFIG_DIR", Path.home() / ".config" / "kite"))
+STATE_JSON = CONFIG_DIR / "kite.json"
+RUN_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/kite-{os.getuid()}")) / "kite"
+CTL_SOCK = RUN_DIR / "ctl.sock"
+HUD_PID_FILE = RUN_DIR / "hud.pid"
+
+
+# Stratosphere Sky palette: frost white, slate mute, faint, glacial sky (#38BDF8), emerald ok, amber warn, coral danger.
+def _tone(rgb: str, fallback: int) -> Callable[[str], str]:
+    def paint(text: str) -> str:
+        if not COLOR or not text:
+            return text
+        code = f"38;2;{rgb}" if TRUECOLOR else f"38;5;{fallback}"
+        return f"\x1b[{code}m{text}\x1b[39m"
+
+    return paint
+
+
+ink = _tone("248;250;252", 255)
+mute = _tone("148;163;184", 247)
+faint = _tone("71;85;105", 240)
+accent = _tone("56;189;248", 39)
+ok = _tone("52;211;153", 78)
+warn = _tone("251;191;36", 214)
+danger = _tone("248;113;113", 203)
+
+
+def bold(text: str) -> str:
+    return f"\x1b[1m{text}\x1b[22m" if COLOR else text
+
+
+def underline(text: str) -> str:
+    return f"\x1b[4m{text}\x1b[24m" if COLOR else text
+
+
+def key_pill(text: str) -> str:
+    if not COLOR:
+        return f"[{text}]"
+    bg = "48;2;15;23;42" if TRUECOLOR else "48;5;236"
+    fg = "38;2;186;230;253" if TRUECOLOR else "38;5;153"
+    return f"\x1b[{bg};{fg};1m {text} \x1b[0m"
+
+
+def visible_len(text: str) -> int:
+    return len(ANSI_RE.sub("", text))
+
+
+def cols() -> int:
+    return shutil.get_terminal_size((80, 24)).columns
+
+
+def bar() -> str:
+    return faint("│")
+
+
+def rail_line(text: str = "") -> str:
+    return f"  {bar()}  {text}" if text else f"  {bar()}"
+
+
+def step_line(glyph: str, title: str, detail: str = "") -> str:
+    suffix = f"  {mute(detail)}" if detail else ""
+    return f"  {glyph}  {bold(ink(title))}{suffix}"
+
+
+# "kite" pixel wordmark in braille dots. Row 0 col 6 is the dot of "i".
+WORDMARK = [
+    "⣿      ⠛   ⣿       ",
+    "⣿ ⣀⡴⠋ ⠘⣿⠃ ⠛⣿⠛⠛ ⣴⠛⠛⠛⣦",
+    "⣿⠛⢯⡀   ⣿   ⣿  ⣿⠛⠛⠛⠛",
+    "⠿  ⠙⠦ ⠶⠿⠶  ⠙⠶⠋ ⠙⠶⠶⠶⠋",
+]
+
+
+def render_wordmark(paint: Callable[[str], str]) -> str:
+    lines = []
+    for idx, line in enumerate(WORDMARK):
+        if idx == 0:
+            lines.append(f"  {paint(line[:6])}{accent(line[6:9])}{paint(line[9:])}")
+        else:
+            lines.append(f"  {paint(line)}")
+    return "\n".join(lines)
+
+
+def _fit_line(text: str, max_width: int) -> str:
+    if visible_len(text) <= max_width:
+        return text
+    out: list[str] = []
+    vis = 0
+    i = 0
+    limit = max(1, max_width - 1)
+    while i < len(text):
+        m = ANSI_RE.match(text, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        if vis >= limit:
+            break
+        out.append(text[i])
+        vis += 1
+        i += 1
+    if COLOR:
+        out.append("\x1b[0m")
+    return "".join(out) + "…"
+
+
+def copy_clipboard(text: str) -> bool:
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            try:
+                proc = subprocess.run(
+                    cmd, input=text.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False
+                )
+                if proc.returncode == 0:
+                    return True
+            except OSError:
+                pass
+    if COLOR:
+        b64 = base64.b64encode(text.encode()).decode("ascii")
+        sys.stdout.write(f"\x1b]52;c;{b64}\x07")
+        sys.stdout.flush()
+        return True
+    return False
+
+
+class RawKeys:
+    """Single-key stdin reader that preserves OPOST/ONLCR so \n never staircases."""
+
+    def __init__(self) -> None:
+        self.fd = sys.stdin.fileno() if sys.stdin.isatty() else -1
+        self.old = None
+
+    def __enter__(self) -> "RawKeys":
+        if self.fd >= 0:
+            self.old = termios.tcgetattr(self.fd)
+            new = termios.tcgetattr(self.fd)
+            new[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+            new[6][termios.VMIN] = 1
+            new[6][termios.VTIME] = 0
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, new)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.fd >= 0 and self.old is not None:
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
+
+    def read_key(self, timeout: float | None = None) -> str | None:
+        if self.fd < 0:
+            return None
+        if not select.select([self.fd], [], [], timeout)[0]:
+            return None
+        ch = os.read(self.fd, 1)
+        if not ch:
+            return None
+        if ch == b"\x1b":
+            if select.select([self.fd], [], [], 0.03)[0]:
+                seq = os.read(self.fd, 2)
+                if seq == b"[A":
+                    return "UP"
+                if seq == b"[B":
+                    return "DOWN"
+            return "ESC"
+        if ch == b"\x03":
+            return "CTRL_C"
+        if ch in (b"\r", b"\n"):
+            return "ENTER"
+        return ch.decode("utf-8", errors="ignore")
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _rows_for(lines: list[str]) -> int:
+    width = max(cols(), 40)
+    return sum(max(1, (visible_len(line) + width - 1) // width) if visible_len(line) > 0 else 1 for line in lines)
+
+
+def collapse_block(rows: int) -> None:
+    if COLOR and rows > 0:
+        sys.stdout.write(f"\r\x1b[{rows}A\x1b[J")
+        sys.stdout.flush()
+
+
+def intro(title: str | None = None) -> None:
+    print("")
+    if cols() < 56 or not FANCY:
+        print(f"  {bold(ink('skyd'))}{accent('i')}{bold(ink('ve'))}  {faint('· Hyprland / Omarchy Linux')}")
+    else:
+        if COLOR:
+            sys.stdout.write("\x1b[?25l")
+            for paint in (faint, mute):
+                sys.stdout.write(f"{render_wordmark(paint)}\n\x1b[{len(WORDMARK)}A")
+                sys.stdout.flush()
+                time.sleep(0.06)
+            sys.stdout.write("\x1b[?25h")
+            sys.stdout.flush()
+        print(render_wordmark(ink))
+    print(f"\n  {mute('Talk, it acts. 100% local voice & vision assistant for Hyprland Linux.')}\n")
+    if title:
+        print(f"  {faint('┌')}  {bold(ink(title))}")
+        print(rail_line())
+
+
+def run_with_spinner(
+    title: str,
+    detail: str,
+    label: str,
+    fn: Callable[[], tuple[bool, str]],
+    done_title: str,
+) -> tuple[bool, str]:
+    if not FANCY:
+        ok_flag, msg = fn()
+        print(f"- {title}: {msg}")
+        return ok_flag, msg
+
+    import threading
+
+    result: list[tuple[bool, str]] = []
+    exc_holder: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            result.append(fn())
+        except BaseException as exc:
+            exc_holder.append(exc)
+
+    header = step_line(accent("◆"), title, detail)
+    print(header)
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    frame = 0
+    sys.stdout.write("\x1b[?25l")
+    sys.stdout.flush()
+    try:
+        while t.is_alive():
+            ch = frames[frame % len(frames)]
+            frame += 1
+            line = _fit_line(rail_line(f"{accent(ch)}  {mute(label)}"), cols() - 1)
+            sys.stdout.write(f"\r\x1b[2K{line}")
+            sys.stdout.flush()
+            t.join(0.075)
+    finally:
+        sys.stdout.write("\r\x1b[2K\x1b[?25h")
+        sys.stdout.flush()
+
+    collapse_block(_rows_for([header]))
+    if exc_holder:
+        raise exc_holder[0]
+    ok_flag, msg = result[0]
+    print(step_line(ok("◇") if ok_flag else warn("▲"), done_title, msg))
+    print(rail_line())
+    return ok_flag, msg
+
+
+def select_menu(
+    title: str,
+    subtitle: str,
+    options: list[tuple[str, str, str]],
+    default_index: int = 0,
+) -> int:
+    if not FANCY or not sys.stdin.isatty():
+        return default_index
+
+    idx = default_index
+
+    def build_lines() -> list[str]:
+        lines = [step_line(accent("◆"), title), rail_line(mute(subtitle)), rail_line()]
+        for i, (_, label, desc) in enumerate(options):
+            if i == idx:
+                lines.append(rail_line(f"{accent('●')}  {bold(ink(label))}"))
+                lines.append(rail_line(f"   {mute(desc)}"))
+            else:
+                lines.append(rail_line(f"{faint('○')}  {mute(label)}"))
+                lines.append(rail_line(f"   {faint(desc)}"))
+        lines.append(rail_line())
+        lines.append(rail_line(f"{ink('↑/↓')} {faint('choose')}   {ink('enter')} {faint('select')}   {ink('q')} {faint('cancel')}"))
+        return lines
+
+    prev_rows = 0
+    sys.stdout.write("\x1b[?25l")
+    sys.stdout.flush()
+    try:
+        with RawKeys() as rk:
+            while True:
+                lines = build_lines()
+                if prev_rows:
+                    collapse_block(prev_rows)
+                sys.stdout.write("\n".join(lines) + "\n")
+                sys.stdout.flush()
+                prev_rows = _rows_for(lines)
+
+                key = rk.read_key()
+                if key in ("CTRL_C", "q", "Q", "ESC"):
+                    collapse_block(prev_rows)
+                    raise Cancelled()
+                if key in ("UP", "k", "K"):
+                    idx = (idx - 1) % len(options)
+                elif key in ("DOWN", "j", "J"):
+                    idx = (idx + 1) % len(options)
+                elif key == "ENTER":
+                    collapse_block(prev_rows)
+                    return idx
+    finally:
+        sys.stdout.write("\x1b[?25h")
+        sys.stdout.flush()
+
+
+# ------------------------------------------------------------------ Repo & probe
+
+def find_repo_root() -> Path:
+    env_root = os.environ.get("KITE_REPO")
+    if env_root and (Path(env_root) / "scripts" / "kite-start.sh").is_file():
+        return Path(env_root).resolve()
+
+    here = Path(__file__).resolve().parent
+    if (here.parent / "scripts" / "kite-start.sh").is_file():
+        return here.parent
+    if (here / "scripts" / "kite-start.sh").is_file():
+        return here
+
+    state = load_state()
+    saved = state.get("repo_root")
+    if saved and (Path(saved) / "scripts" / "kite-start.sh").is_file():
+        return Path(saved).resolve()
+
+    for candidate in (Path.home() / ".local" / "share" / "kite", Path.home() / "code" / "kite-linux"):
+        if (candidate / "scripts" / "kite-start.sh").is_file():
+            return candidate
+
+    raise FileNotFoundError("Could not locate Kite installation. Re-run `kite onboard` or set KITE_REPO.")
+
+
+def load_state() -> dict[str, Any]:
+    if not STATE_JSON.is_file():
+        return {}
+    try:
+        data = json.loads(STATE_JSON.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict[str, Any]) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = STATE_JSON.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(STATE_JSON)
+
+
+def check_codex_state() -> tuple[bool, str]:
+    """Read-only check via `codex login status`. Never reads or copies token files."""
+    codex_bin = shutil.which("codex")
+    if not codex_bin:
+        return False, "missing"
+    try:
+        proc = subprocess.run(
+            [codex_bin, "login", "status"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=3.0,
+            check=False,
+        )
+        out = proc.stdout.decode("utf-8", errors="ignore").lower()
+        if proc.returncode == 0 and "not logged in" not in out and ("chatgpt" in out or "logged in" in out):
+            return True, "signed-in"
+        return True, "signed-out"
+    except (OSError, subprocess.TimeoutExpired):
+        return True, "signed-out"
+
+
+def daemon_status() -> dict[str, Any] | None:
+    if not CTL_SOCK.exists():
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.5)
+            s.connect(str(CTL_SOCK))
+            s.sendall(b'{"cmd":"status"}\n')
+            data = s.recv(4096).decode("utf-8", errors="ignore").strip()
+            return json.loads(data) if data else None
+    except (OSError, ValueError):
+        return None
+
+
+def hud_pid() -> int | None:
+    if not HUD_PID_FILE.is_file():
+        return None
+    try:
+        pid = int(HUD_PID_FILE.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def detect_host() -> dict[str, Any]:
+    os_name = "Linux"
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        for line in os_release.read_text(errors="ignore").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                os_name = line.split("=", 1)[1].strip().strip('"')
+                break
+
+    session = (
+        "Wayland (Hyprland)"
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        else ("Wayland" if os.environ.get("WAYLAND_DISPLAY") else ("X11" if os.environ.get("DISPLAY") else "Headless"))
+    )
+    has_codex, codex_state = check_codex_state()
+    vad_path = Path.home() / ".local" / "share" / "superwhisper" / "models" / "vad-v2.onnx"
+    parakeet_dir = Path.home() / ".local" / "share" / "kite" / "models" / "parakeet-tdt-0.6b-v3-int8"
+    hf_hub = Path.home() / ".cache" / "huggingface" / "hub"
+    has_whisper = any(hf_hub.glob("models--*faster-whisper-large-v3-turbo*")) if hf_hub.is_dir() else False
+
+    return {
+        "os": os_name,
+        "session": session,
+        "python": platform.python_version(),
+        "has_quickshell": bool(shutil.which("quickshell")),
+        "has_grim": bool(shutil.which("grim")),
+        "has_wtype": bool(shutil.which("wtype")),
+        "has_wpctl": bool(shutil.which("wpctl")),
+        "has_codex": has_codex,
+        "codex_state": codex_state,
+        "has_vad": vad_path.is_file(),
+        "has_whisper": has_whisper,
+        "has_parakeet": parakeet_dir.is_dir(),
+    }
+
+
+def confirm_existing_codex() -> bool:
+    if not FANCY or not sys.stdin.isatty():
+        return True
+    lines = [
+        step_line(accent("◆"), "Use existing Codex CLI auth?", "detected via codex login status"),
+        rail_line(mute("You’re already signed in to Codex CLI on this machine.")),
+        rail_line(mute("Kite calls your local `codex app-server` directly — it never reads or copies your tokens.")),
+        rail_line(),
+        rail_line(f"{ok('✓')}  {ink('codex login status')}  {mute('signed in (ChatGPT)')}"),
+        rail_line(),
+        rail_line(f"{ink('enter')} {faint('use existing auth')}   {ink('n')} {faint('skip Codex (Tier-0/1 local only)')}   {ink('q')} {faint('cancel')}"),
+    ]
+    for line in lines:
+        print(line)
+    rows = _rows_for(lines)
+    sys.stdout.write("\x1b[?25l")
+    sys.stdout.flush()
+    try:
+        with RawKeys() as rk:
+            while True:
+                k = rk.read_key()
+                if k in ("CTRL_C", "q", "Q", "ESC"):
+                    collapse_block(rows)
+                    raise Cancelled()
+                if k in ("n", "N"):
+                    collapse_block(rows)
+                    return False
+                if k in ("ENTER", "y", "Y"):
+                    collapse_block(rows)
+                    return True
+    finally:
+        sys.stdout.write("\x1b[?25h")
+        sys.stdout.flush()
+
+
+def ensure_venv(repo: Path) -> tuple[bool, str]:
+    venv_py = repo / ".venv" / "bin" / "python"
+    if venv_py.is_file():
+        proc = subprocess.run(
+            [str(venv_py), "-c", "import kite"],
+            cwd=repo,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return True, f"ready at {repo / '.venv'}"
+
+    uv = shutil.which("uv")
+    if uv:
+        subprocess.run([uv, "venv", "--quiet", "--python", ">=3.12,<3.14", str(repo / ".venv")], cwd=repo, check=False)
+        proc = subprocess.run([uv, "pip", "install", "--quiet", "--python", str(venv_py), "-e", str(repo)], cwd=repo, check=False)
+    else:
+        py = shutil.which("python3.13") or shutil.which("python3.12") or sys.executable
+        subprocess.run([py, "-m", "venv", str(repo / ".venv")], cwd=repo, check=False)
+        proc = subprocess.run([str(venv_py), "-m", "pip", "install", "--quiet", "-e", str(repo)], cwd=repo, check=False)
+
+    if proc.returncode != 0:
+        return False, "failed to install Python environment (requires Python 3.12 or 3.13)"
+    return True, f"installed in {repo / '.venv'}"
+
+
+# ------------------------------------------------------------------ Subcommands
+
+def cmd_onboard() -> int:
+    repo = find_repo_root()
+    host = detect_host()
+
+    if FANCY:
+        intro("Linux onboarding")
+        if os.environ.get("KITE_INSTALLER") == "1":
+            print(step_line(ok("◇"), "CLI installed", str(Path.home() / ".local" / "bin" / "kite")))
+            print(rail_line())
+    else:
+        print("kite · Linux onboarding")
+
+    # 1. Desktop & system tools
+    print(step_line(ok("◇"), "System inspected", f"{host['os']} · {host['session']}"))
+    print(rail_line())
+
+    missing = [
+        name
+        for name, present in (
+            ("quickshell", host["has_quickshell"]),
+            ("grim", host["has_grim"]),
+            ("wtype", host["has_wtype"]),
+            ("wpctl", host["has_wpctl"]),
+        )
+        if not present
+    ]
+    if missing and FANCY and sys.stdin.isatty():
+        install_cmd = "sudo pacman -S " + " ".join(
+            {"quickshell": "quickshell", "grim": "grim", "wtype": "wtype", "wpctl": "wireplumber"}[m] for m in missing
+        )
+        lines = [
+            step_line(warn("▲"), "Missing Hyprland / HUD packages", ", ".join(missing)),
+            rail_line(f"{faint('Install:')}  {ink(install_cmd)}"),
+            rail_line(),
+            rail_line(f"{ink('c')} {faint('copy command')}   {ink('enter')} {faint('continue anyway')}   {ink('q')} {faint('cancel')}"),
+        ]
+        for line in lines:
+            print(line)
+        rows = _rows_for(lines)
+        with RawKeys() as rk:
+            while True:
+                k = rk.read_key()
+                if k in ("CTRL_C", "q", "Q", "ESC"):
+                    collapse_block(rows)
+                    raise Cancelled()
+                if k in ("c", "C"):
+                    copy_clipboard(install_cmd)
+                elif k == "ENTER":
+                    collapse_block(rows)
+                    print(step_line(warn("◇"), "System tools", f"missing: {', '.join(missing)}"))
+                    print(rail_line())
+                    break
+    else:
+        print(step_line(ok("◇"), "System tools", "quickshell · grim · wtype · wpctl"))
+        print(rail_line())
+
+    # 2. Codex CLI auth (reuse existing sign-in safely!)
+    codex_mode = "local-only"
+    if host["codex_state"] == "signed-in":
+        if confirm_existing_codex():
+            codex_mode = "codex"
+            print(step_line(ok("◇"), "Codex CLI auth", "reusing existing ChatGPT sign-in (gpt-6-luna / astra)"))
+            print(rail_line())
+        else:
+            print(step_line(ok("◇"), "Routing mode", "Tier-0 / Tier-1 local Hyprland only"))
+            print(rail_line())
+    else:
+        choice = select_menu(
+            "Connect Codex CLI for visual & multi-step tasks?",
+            "Tier-0/1 commands (workspaces, apps, volume) always run locally in ~3 ms.",
+            [
+                ("login", "Sign in via official `codex login`  (recommended)", "Uses your ChatGPT plan — Kite never reads or copies tokens"),
+                ("local", "Local Hyprland only for now", "Skip Codex login; use fast local voice routing only"),
+            ],
+            default_index=0,
+        )
+        if choice == 0 and host["has_codex"]:
+            subprocess.run([shutil.which("codex") or "codex", "login"], check=False)
+            _, st = check_codex_state()
+            if st == "signed-in":
+                codex_mode = "codex"
+                print(step_line(ok("◇"), "Codex CLI connected", "ChatGPT sign-in active"))
+            else:
+                print(step_line(warn("◇"), "Codex sign-in skipped", "local Hyprland routing active"))
+            print(rail_line())
+        else:
+            if choice == 0 and not host["has_codex"]:
+                print(step_line(warn("◇"), "Codex CLI not installed", "npm i -g @openai/codex && codex login"))
+            else:
+                print(step_line(ok("◇"), "Routing mode", "Tier-0 / Tier-1 local Hyprland only"))
+            print(rail_line())
+
+    # 3. Local voice models check
+    voice_ok = host["has_vad"] and host["has_parakeet"]
+    voice_msg = (
+        "Silero VAD + Parakeet v3 INT8 ready (100% on-device)"
+        if voice_ok
+        else "voice models missing (install vad-v2.onnx & parakeet-tdt-0.6b-v3-int8)"
+    )
+    print(step_line(ok("◇") if voice_ok else warn("▲"), "On-device voice", voice_msg))
+    print(rail_line())
+
+    # 4. Python environment
+    run_with_spinner(
+        "Verifying Python runtime",
+        str(repo / ".venv"),
+        "Checking kite-linux virtual environment…",
+        lambda: ensure_venv(repo),
+        "Runtime ready",
+    )
+
+    save_state(
+        {
+            "repo_root": str(repo),
+            "codex_mode": codex_mode,
+            "onboarded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+    )
+
+    # 5. Closing summary
+    if not FANCY:
+        print("OK Kite ready. Run `kite` to open the Dynamic Island HUD.")
+        return 0
+
+    print(f"  {faint('└')}  {bold(ink('You’re all set.'))}")
+    print(f"     {mute('Type')} {bold(ink('kite'))} {mute('to open the Dynamic Island HUD, or use any command below:')}\n")
+    rows = [
+        ("kite", "Open the Dynamic Island HUD"),
+        ("kite bg", "Start daemon + Dynamic Island in background"),
+        ("kite stop", "Stop daemon + Dynamic Island"),
+        ('kite ask "..."', "Send one quick text command"),
+        ("kite status", "Show daemon, HUD & mic status"),
+        ("kite doctor", "Check Hyprland, Quickshell & voice models"),
+    ]
+    for command_str, label in rows:
+        print(f"     {bold(ink(command_str.ljust(22)))}{mute(label)}")
+    print(f"\n     {mute('Tip:')} {faint('Click the top Dynamic Island pill once to toggle always-on listening.')}\n")
+    return 0
+
+
+def cmd_start(background: bool = False) -> int:
+    repo = find_repo_root()
+    start_script = repo / "scripts" / "kite-start.sh"
+    proc = subprocess.run(
+        [str(start_script)],
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print(proc.stdout.strip(), file=sys.stderr)
+        return proc.returncode
+
+    st = daemon_status() or {}
+    hpid = hud_pid()
+    if FANCY:
+        title = "Kite running in the background" if background else "Kite Dynamic Island opened"
+        detail = f"HUD pid {hpid}" if hpid else "daemon running"
+        print(f"\n  {ok('◇')}  {bold(ink(title))}  {mute(detail)}")
+        print(f"     {mute('Pill:')}    {ink('Click the top Dynamic Island pill to toggle listening')}")
+        print(f"     {mute('Commands:')} {ink('kite ask \"...\"')}   {mute('·')}   {ink('kite status')}   {mute('·')}   {ink('kite stop')}\n")
+    else:
+        print(f"OK Kite started (hud_pid={hpid}, status={json.dumps(st)})")
+    return 0
+
+
+def cmd_stop() -> int:
+    repo = find_repo_root()
+    proc = subprocess.run(
+        [str(repo / "scripts" / "kite-start.sh"), "stop"],
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if FANCY:
+        print(f"\n  {ok('◇')}  {bold(ink('Kite stopped'))}  {mute('daemon + Dynamic Island closed')}\n")
+    else:
+        print(proc.stdout.strip() or "Kite stopped.")
+    return proc.returncode
+
+
+def cmd_ask(args: list[str]) -> int:
+    repo = find_repo_root()
+    if not args:
+        print('Usage: kite ask "[--astra] <what you want Kite to do>"', file=sys.stderr)
+        return 2
+    return subprocess.run([str(repo / "scripts" / "kite-ctl"), "text", *args], cwd=repo, check=False).returncode
+
+
+def cmd_status() -> int:
+    host = detect_host()
+    st = daemon_status()
+    hpid = hud_pid()
+
+    if not FANCY:
+        print(f"Kite status: os={host['os']} session={host['session']} daemon={'running' if st else 'stopped'} hud_pid={hpid}")
+        return 0
+
+    intro("Linux status")
+    print(step_line(ok("◇"), "Desktop", f"{host['os']} · {host['session']}"))
+    print(rail_line())
+    if st:
+        state_lbl = st.get("state", "idle")
+        hf = "listening" if st.get("handsfree") else "armed (click pill)"
+        print(step_line(ok("◇"), "Daemon", f"running · {state_lbl} · {hf}"))
+    else:
+        print(step_line(warn("◇"), "Daemon", "stopped (start with `kite` or `kite bg`)"))
+    print(rail_line())
+    print(step_line(ok("◇") if hpid else warn("◇"), "Dynamic Island HUD", f"running · pid {hpid}" if hpid else "not running"))
+    print(rail_line())
+    codex_lbl = "signed in via codex CLI" if host["codex_state"] == "signed-in" else "not signed in"
+    print(step_line(ok("◇") if host["codex_state"] == "signed-in" else warn("◇"), "Codex CLI", codex_lbl))
+    print(rail_line())
+    print(f"  {faint('└')}  {bold(ink('Ready.'))}  {mute('Run `kite` to open the Dynamic Island HUD.')}\n")
+    return 0
+
+
+def cmd_doctor() -> int:
+    host = detect_host()
+    checks = [
+        ("Hyprland / Wayland", host["session"] == "Wayland (Hyprland)", host["session"]),
+        ("Quickshell (Dynamic Island HUD)", host["has_quickshell"], "quickshell"),
+        ("grim (screen capture)", host["has_grim"], "grim"),
+        ("wtype (Wayland typing)", host["has_wtype"], "wtype"),
+        ("wpctl (audio control)", host["has_wpctl"], "wireplumber"),
+        ("Silero VAD model", host["has_vad"], "~/.local/share/superwhisper/models/vad-v2.onnx"),
+        ("Faster-Whisper large-v3-turbo", host["has_whisper"], "deepdml/faster-whisper-large-v3-turbo-ct2 (INT8)"),
+        ("Parakeet v3 INT8 (fallback)", host["has_parakeet"], "~/.local/share/kite/models/parakeet-tdt-0.6b-v3-int8"),
+        ("Codex CLI auth", host["codex_state"] == "signed-in", host["codex_state"]),
+    ]
+    if FANCY:
+        intro("Doctor")
+        for name, good, detail in checks:
+            print(step_line(ok("◇") if good else warn("▲"), name, str(detail)))
+        print(f"  {faint('└')}  {bold(ink('Check complete.'))}\n")
+    else:
+        for name, good, detail in checks:
+            print(f"[{'ok' if good else 'miss'}] {name}: {detail}")
+    return 0
+
+
+def cmd_help() -> int:
+    if not FANCY:
+        print(
+            "kite                 Open the Kite Dynamic Island HUD\n"
+            "kite bg              Start daemon + Dynamic Island in the background\n"
+            "kite stop            Stop daemon + Dynamic Island\n"
+            "kite ask \"<text>\"    Send a quick text command\n"
+            "kite status          Show daemon, HUD & Codex auth status\n"
+            "kite doctor          Check Hyprland, Quickshell & voice models\n"
+            "kite onboard         Run interactive Linux onboarding\n"
+        )
+        return 0
+    intro()
+    print(f"  {faint('USAGE')}\n    {ink('kite')} {mute('[command]')}\n")
+    print(f"  {faint('COMMANDS')}")
+    for left, right in (
+        ("kite", "Open the Kite Dynamic Island HUD"),
+        ("kite bg", "Start daemon + Dynamic Island in background"),
+        ("kite stop", "Stop daemon + Dynamic Island"),
+        ('kite ask "..."', "Send a quick text command"),
+        ("kite status", "Show daemon, HUD & Codex auth status"),
+        ("kite doctor", "Check Hyprland, Quickshell & voice models"),
+        ("kite onboard", "Run interactive Linux onboarding"),
+    ):
+        print(f"    {ink(left.ljust(22))}{mute(right)}")
+    print("")
+    return 0
+
+
+def main() -> int:
+    raw_args = [a for a in sys.argv[1:] if a != "--plain"]
+    cmd = raw_args[0] if raw_args else ""
+    rest = raw_args[1:]
+
+    def on_sigint(_sig, _frame):
+        raise Cancelled()
+
+    signal.signal(signal.SIGINT, on_sigint)
+
+    try:
+        if cmd in ("help", "--help", "-h"):
+            return cmd_help()
+        if cmd in ("onboard", "setup", "init"):
+            return cmd_onboard()
+        if cmd == "bg":
+            return cmd_start(background=True)
+        if cmd == "stop":
+            return cmd_stop()
+        if cmd in ("ask", "text", "run"):
+            return cmd_ask(rest)
+        if cmd == "status":
+            return cmd_status()
+        if cmd in ("doctor", "check"):
+            return cmd_doctor()
+        if cmd == "":
+            return cmd_start(background=False)
+        msg = f"Unknown command: {cmd}. Run `kite help`."
+        print(f"  {danger('▲')}  {bold(ink(msg))}\n" if FANCY else f"Error: {msg}", file=sys.stderr)
+        return 1
+    except Cancelled:
+        print(f"  {faint('└')}  {mute('Cancelled.')}\n" if FANCY else "Cancelled.")
+        return 130
+    except FileNotFoundError as exc:
+        print(f"  {danger('▲')}  {bold(ink(str(exc)))}\n" if FANCY else f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

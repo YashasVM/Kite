@@ -7,8 +7,8 @@ import struct
 from PIL import Image
 import pytest
 
-from skydive.protocol import MonitorInfo
-from skydive.vision import capture, input as wi
+from kite.protocol import MonitorInfo
+from kite.vision import capture, input as wi
 
 live = pytest.mark.skipif(not os.getenv("HYPRLAND_INSTANCE_SIGNATURE"), reason="needs Hyprland")
 

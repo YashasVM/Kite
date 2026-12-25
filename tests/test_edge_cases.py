@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from skydive.daemon import SkydiveDaemon
-from skydive.hypr.actions import LocalExecutor
-from skydive.hypr.apps import AppIndex
-from skydive.hypr.ipc import HyprClient
-from skydive.protocol import DesktopSnapshot, EscalateAction, LocalAction, WindowInfo
-from skydive.router.parser import CommandRouter
+from kite.daemon import KiteDaemon
+from kite.hypr.actions import LocalExecutor
+from kite.hypr.apps import AppIndex
+from kite.hypr.ipc import HyprClient
+from kite.protocol import DesktopSnapshot, EscalateAction, LocalAction, WindowInfo
+from kite.router.parser import CommandRouter
 
 
 @pytest.fixture(scope="module")
@@ -18,12 +18,12 @@ def router():
 
 
 @pytest.mark.parametrize("phrase", [
-    "Stop!", "Sky, cancel.", "abort", "never mind", "Nevermind!",
-    "Sky dive, stop listening.", "close skydive", "Close Skydev.", "close sky",
+    "Stop!", "Kite, cancel.", "abort", "never mind", "Nevermind!",
+    "Kite, stop listening.", "close kite", "Close Kyte.", "close kight",
 ])
 def test_voice_interrupts_active_turn_and_invalidates_queue(phrase):
     async def check():
-        daemon = SkydiveDaemon(enable_mic=False, enable_brain=False)
+        daemon = KiteDaemon(enable_mic=False, enable_brain=False)
         daemon.voice = Mock()
         daemon.brain = AsyncMock()
         daemon.vinput = AsyncMock()
@@ -54,7 +54,7 @@ def test_voice_interrupts_active_turn_and_invalidates_queue(phrase):
             daemon.voice.set_handsfree.assert_called_once_with(False)
             assert not daemon._handsfree
         elif phrase.lower().startswith("close"):
-            assert daemon._history[-1]["summary"] == "Closing Skydive"
+            assert daemon._history[-1]["summary"] == "Closing Kite"
         else:
             assert daemon._handsfree
 
@@ -64,12 +64,12 @@ def test_voice_interrupts_active_turn_and_invalidates_queue(phrase):
 @pytest.mark.parametrize("alias", ["zenbrosen", "zen bowser", "zen brother", "sen browser"])
 def test_parakeet_zen(router, alias):
     assert router.apps.resolve(alias).desktop_id == "zen.desktop"
-    phrase = f"Skydev, open {alias} on work space too."
+    phrase = f"Kyte, open {alias} on work space too."
     assert router.route(phrase) == LocalAction(1, "app.open", {"app": "zen.desktop", "workspace": 2}, phrase)
 
 
 @pytest.mark.parametrize("phrase,number", [
-    ("work space too", 2), ("workspace to", 2), ("Sky dive, switch to workspace for", 4),
+    ("work space too", 2), ("workspace to", 2), ("Kite, switch to workspace for", 4),
 ])
 def test_workspace_homophones(router, phrase, number):
     assert router.route(phrase) == LocalAction(0, "workspace.switch", {"workspace": number}, phrase)
@@ -104,19 +104,12 @@ def test_targeted_zen(router, phrase, url, target):
     assert route.tier == 0
     hypr = AsyncMock(spec=HyprClient)
     existing = WindowInfo("0x1", "Zen", "", 1, 0, 0, 800, 600)
-    launched = WindowInfo("0x2", "zen", "", target, 0, 0, 800, 600)
-    hypr.snapshot.side_effect = [
-        DesktopSnapshot(1, None, (), (existing,)),
-        DesktopSnapshot(target, None, (), (existing, launched)),
-    ]
-    with patch("skydive.hypr.actions.shutil.which", return_value="/usr/bin/zen-browser"):
+    hypr.snapshot.return_value = DesktopSnapshot(1, None, (), (existing,))
+    with patch("kite.hypr.actions.shutil.which", return_value="/usr/bin/zen-browser"):
         result = asyncio.run(LocalExecutor(hypr, router.apps).execute(route))
     assert result.ok
-    flag = "--new-tab" if target == 1 else "--new-window"
-    hypr.launch_exec.assert_awaited_once_with(shlex.join(["zen-browser", flag, url]), workspace=target)
-    if target == 1:
-        hypr.workspace.assert_not_awaited()
-        hypr.focus_address.assert_awaited_once_with(existing.address)
-    else:
-        hypr.workspace.assert_awaited_once_with(target)
-        hypr.focus_address.assert_awaited_once_with(launched.address)
+    # Single Zen Browser window rule: always reuse the existing Zen window with --new-tab
+    # unless the user explicitly asks for a new/separate window.
+    hypr.launch_exec.assert_awaited_once_with(shlex.join(["zen-browser", "--new-tab", url]), workspace=1)
+    hypr.workspace.assert_not_awaited()
+    hypr.focus_address.assert_awaited_once_with(existing.address)
